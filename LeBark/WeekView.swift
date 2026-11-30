@@ -32,7 +32,6 @@ struct WeekView: View {
         }
     }
     private var totalAmount: Double { shown.reduce(0) { $0 + $1.amount } }
-    private var serverKeys: [String] { Array(Set(weekPersons.map { $0.server })).sorted() }
 
     private func shiftWeek(_ delta: Int) {
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
@@ -91,7 +90,7 @@ struct WeekView: View {
             VStack(spacing: 2) {
                 Text(DateUtil.weekRangeLabel(mondayKey: selectedMonday))
                     .font(.system(size: 14, weight: .bold)).foregroundColor(.ink)
-                Text("本周 \(weekPersons.count) 人 · 服务器 \(serverKeys.count) 台")
+                Text("本周 \(weekPersons.count) 人")
                     .font(.system(size: 11.5)).foregroundColor(.subtle)
             }
             Spacer()

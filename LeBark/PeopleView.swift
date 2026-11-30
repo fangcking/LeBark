@@ -127,7 +127,7 @@ struct PeopleView: View {
             .background(Color(hex: "F5F7FC").ignoresSafeArea())
             .navigationTitle("结账名单")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $search, prompt: "搜名字 / 服务器 / 时间码")
+            .searchable(text: $search, prompt: "搜名字 / 时间码")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     if selectionMode {
