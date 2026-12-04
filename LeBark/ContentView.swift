@@ -14,9 +14,6 @@ struct ContentView: View {
             PeopleView().tabItem {
                 Label("结账名单", systemImage: "person.3.fill")
             }
-            WeekView().tabItem {
-                Label("按周", systemImage: "calendar.badge.clock")
-            }
             StatsView().tabItem {
                 Label("统计", systemImage: "chart.bar.fill")
             }
