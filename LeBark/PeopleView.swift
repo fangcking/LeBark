@@ -14,11 +14,11 @@ struct PeopleView: View {
     // 仅进后台时为 true：把金额挪到名字后面，让多任务卡片快照能看到名字+金额。
     // 前台保持原布局（金额在最右侧），回前台自动恢复。
     @State private var compactAmountForBackground = false
-    /// 今日页三宫格跳转请求：应用筛选后由本页清空，便于下次点击再次触发
-    @Binding var jump: PeopleJump?
+    /// 今日页三宫格跳转状态：普通引用，不发布变化；仅在本页出现时读取一次
+    private var jumpState: PeopleJumpState
 
-    init(jump: Binding<PeopleJump?> = .constant(nil)) {
-        self._jump = jump
+    init(jumpState: PeopleJumpState = PeopleJumpState()) {
+        self.jumpState = jumpState
     }
 
     enum Filter: String, CaseIterable { case unchecked = "未结账", checked = "已结账", all = "全部" }
@@ -184,21 +184,21 @@ struct PeopleView: View {
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                 compactAmountForBackground = false
             }
-            // 今日页卡片跳转：onAppear 覆盖视图首次创建时已有请求的场景，
-            // onChange 覆盖视图已存在、再次点击卡片的场景。
-            .onAppear { applyJump(jump) }
-            .onChange(of: jump) { req in applyJump(req) }
+            // 今日页卡片跳转：切到本 tab 时读取一次跳转目标并应用筛选。
+            // 用普通引用传递而非 @Binding/onChange，避免在 TabView 切换的
+            // 视图更新过程中写回父视图状态（上一版因此闪退）。
+            .onAppear { applyJump() }
         }
     }
 
-    private func applyJump(_ req: PeopleJump?) {
-        guard let req = req else { return }
+    private func applyJump() {
+        guard let req = jumpState.target else { return }
+        jumpState.target = nil // 先消费掉，避免用户手动改筛选后切回来又被覆盖
         filter = req.filter
         dateFilter = req.dateFilter
         search = ""
         selectionMode = false
         selectedIDs.removeAll()
-        jump = nil
     }
 
     private func sectionHeader(_ group: (key: String, items: [CheckoutPerson])) -> some View {
