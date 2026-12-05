@@ -1,25 +1,48 @@
 import SwiftUI
 
+/// 从今日页三宫格跳转到结账名单页时要应用的筛选条件。
+/// 每次点击都新建实例（id 不同），保证反复点同一分组也能触发筛选。
+struct PeopleJump: Identifiable, Equatable {
+    let id = UUID()
+    var filter: PeopleView.Filter
+    var dateFilter: PeopleView.DateFilter
+}
+
 struct ContentView: View {
     // 这里不要声明 @EnvironmentObject：本视图并不读取 store/sync。
     // 一旦声明，store 或同步状态每次变化都会重建整个 TabView，
     // 连带结账名单全量过滤排序几千条记录，切页/同步时明显卡顿。
     // store/sync 已在 LeBarkApp 注入环境，各子视图各自声明即可正常访问。
 
+    @State private var tabSelection = 0
+    @State private var peopleJump: PeopleJump? = nil
+
     var body: some View {
-        TabView {
-            TodayView().tabItem {
+        TabView(selection: $tabSelection) {
+            TodayView { jump in
+                peopleJump = jump
+                tabSelection = 1 // 结账名单
+            }
+            .tabItem {
                 Label("今日", systemImage: "sun.max.fill")
             }
-            PeopleView().tabItem {
-                Label("结账名单", systemImage: "person.3.fill")
-            }
+            .tag(0)
+
+            PeopleView(jump: $peopleJump)
+                .tabItem {
+                    Label("结账名单", systemImage: "person.3.fill")
+                }
+                .tag(1)
+
             StatsView().tabItem {
                 Label("统计", systemImage: "chart.bar.fill")
             }
+            .tag(2)
+
             SettingsView().tabItem {
                 Label("设置", systemImage: "gearshape.fill")
             }
+            .tag(3)
         }
         .accentColor(.brandIndigo)
     }

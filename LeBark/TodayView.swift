@@ -10,6 +10,8 @@ struct TodayView: View {
     /// 初始化那天的日期 → 回前台后仍显示昨天数据（而同步时间已更新为今天）。
     /// 这里用 @State，并在视图出现/回前台/系统日期变化时刷新，确保跨天后自动切到今天。
     @State private var today: String = PushParser.todayKey()
+    /// 点击三宫格跳到结账名单对应分组（由 ContentView 注入）
+    var onJumpToPeople: (PeopleJump) -> Void = { _ in }
 
     private var todayPersons: [CheckoutPerson] {
         store.persons.filter { $0.dateKey == today }
@@ -157,23 +159,35 @@ struct TodayView: View {
 
     private var statsRow: some View {
         HStack(spacing: 10) {
-            statCell(title: "今日名单", value: "\(todayPersons.count)", sub: "人", color: .brandIndigo)
-            statCell(title: "已结账", value: "\(checked.count)", sub: String(format: "¥%.2f", checkedAmount), color: .brandGreen)
-            statCell(title: "待结账", value: "\(unchecked.count)", sub: String(format: "¥%.2f", totalAmount - checkedAmount), color: .brandOrange)
+            // 三个卡片均可点击：跳到结账名单页对应分组，日期固定为「今天」
+            statCell(title: "今日名单", value: "\(todayPersons.count)", sub: "人", color: .brandIndigo) {
+                onJumpToPeople(PeopleJump(filter: .all, dateFilter: .today))
+            }
+            statCell(title: "已结账", value: "\(checked.count)", sub: String(format: "¥%.2f", checkedAmount), color: .brandGreen) {
+                onJumpToPeople(PeopleJump(filter: .checked, dateFilter: .today))
+            }
+            statCell(title: "待结账", value: "\(unchecked.count)", sub: String(format: "¥%.2f", totalAmount - checkedAmount), color: .brandOrange) {
+                onJumpToPeople(PeopleJump(filter: .unchecked, dateFilter: .today))
+            }
         }
     }
 
-    private func statCell(title: String, value: String, sub: String, color: Color) -> some View {
-        VStack(spacing: 5) {
-            Text(title).font(.system(size: 11.5)).foregroundColor(.subtle)
-            Text(value).font(.system(size: 24, weight: .bold)).foregroundColor(color).monospacedDigit()
-            Text(sub).font(.system(size: 11)).foregroundColor(.subtle).monospacedDigit()
+    private func statCell(title: String, value: String, sub: String, color: Color,
+                          action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                Text(title).font(.system(size: 11.5)).foregroundColor(.subtle)
+                Text(value).font(.system(size: 24, weight: .bold)).foregroundColor(color).monospacedDigit()
+                Text(sub).font(.system(size: 11)).foregroundColor(.subtle).monospacedDigit()
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .background(Color.white)
+            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .shadow(color: Color.black.opacity(0.05), radius: 10, x: 0, y: 4)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 14)
-        .background(Color.white)
-        .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-        .shadow(color: Color.black.opacity(0.05), radius: 10, x: 0, y: 4)
+        .buttonStyle(.plain)
+        .contentShape(Rectangle())
     }
 
     // MARK: 各服务器汇总

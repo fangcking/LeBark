@@ -14,6 +14,12 @@ struct PeopleView: View {
     // 仅进后台时为 true：把金额挪到名字后面，让多任务卡片快照能看到名字+金额。
     // 前台保持原布局（金额在最右侧），回前台自动恢复。
     @State private var compactAmountForBackground = false
+    /// 今日页三宫格跳转请求：应用筛选后由本页清空，便于下次点击再次触发
+    @Binding var jump: PeopleJump?
+
+    init(jump: Binding<PeopleJump?> = .constant(nil)) {
+        self._jump = jump
+    }
 
     enum Filter: String, CaseIterable { case unchecked = "未结账", checked = "已结账", all = "全部" }
     enum DateFilter: String, CaseIterable { case week = "本周", month = "本月", today = "今天", all = "所有日期" }
@@ -178,7 +184,21 @@ struct PeopleView: View {
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                 compactAmountForBackground = false
             }
+            // 今日页卡片跳转：onAppear 覆盖视图首次创建时已有请求的场景，
+            // onChange 覆盖视图已存在、再次点击卡片的场景。
+            .onAppear { applyJump(jump) }
+            .onChange(of: jump) { req in applyJump(req) }
         }
+    }
+
+    private func applyJump(_ req: PeopleJump?) {
+        guard let req = req else { return }
+        filter = req.filter
+        dateFilter = req.dateFilter
+        search = ""
+        selectionMode = false
+        selectedIDs.removeAll()
+        jump = nil
     }
 
     private func sectionHeader(_ group: (key: String, items: [CheckoutPerson])) -> some View {
