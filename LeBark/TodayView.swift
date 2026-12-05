@@ -159,15 +159,15 @@ struct TodayView: View {
 
     private var statsRow: some View {
         HStack(spacing: 10) {
-            // 三个卡片均可点击：跳到结账名单页对应分组，日期固定为「今天」
+            // 三个卡片均可点击：跳到结账名单页对应分段，日期筛选保持默认「本周」
             statCell(title: "今日名单", value: "\(todayPersons.count)", sub: "人", color: .brandIndigo) {
-                onJumpToPeople(PeopleJump(filter: .all, dateFilter: .today))
+                onJumpToPeople(PeopleJump(filter: .all))
             }
             statCell(title: "已结账", value: "\(checked.count)", sub: String(format: "¥%.2f", checkedAmount), color: .brandGreen) {
-                onJumpToPeople(PeopleJump(filter: .checked, dateFilter: .today))
+                onJumpToPeople(PeopleJump(filter: .checked))
             }
             statCell(title: "待结账", value: "\(unchecked.count)", sub: String(format: "¥%.2f", totalAmount - checkedAmount), color: .brandOrange) {
-                onJumpToPeople(PeopleJump(filter: .unchecked, dateFilter: .today))
+                onJumpToPeople(PeopleJump(filter: .unchecked))
             }
         }
     }

@@ -4,7 +4,8 @@ struct PeopleView: View {
     @EnvironmentObject private var store: LedgerStore
     @EnvironmentObject private var confirm: CheckConfirm
     @State private var search = ""
-    @State private var filter: Filter = .unchecked
+    /// 分段筛选由外部（今日页跳转）控制，用绑定而非页面出现后再改状态，避免首次创建时闪退
+    @Binding var filter: Filter
     @State private var toast: String?
     // 默认显示本周：历史有几百条时，一进来只看本周，列表更轻量
     @State private var dateFilter: DateFilter = .week
@@ -14,11 +15,9 @@ struct PeopleView: View {
     // 仅进后台时为 true：把金额挪到名字后面，让多任务卡片快照能看到名字+金额。
     // 前台保持原布局（金额在最右侧），回前台自动恢复。
     @State private var compactAmountForBackground = false
-    /// 今日页三宫格跳转状态：普通引用，不发布变化；仅在本页出现时读取一次
-    private var jumpState: PeopleJumpState
 
-    init(jumpState: PeopleJumpState = PeopleJumpState()) {
-        self.jumpState = jumpState
+    init(filter: Binding<Filter> = .constant(.unchecked)) {
+        self._filter = filter
     }
 
     enum Filter: String, CaseIterable { case unchecked = "未结账", checked = "已结账", all = "全部" }
@@ -184,21 +183,7 @@ struct PeopleView: View {
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                 compactAmountForBackground = false
             }
-            // 今日页卡片跳转：切到本 tab 时读取一次跳转目标并应用筛选。
-            // 用普通引用传递而非 @Binding/onChange，避免在 TabView 切换的
-            // 视图更新过程中写回父视图状态（上一版因此闪退）。
-            .onAppear { applyJump() }
         }
-    }
-
-    private func applyJump() {
-        guard let req = jumpState.target else { return }
-        jumpState.target = nil // 先消费掉，避免用户手动改筛选后切回来又被覆盖
-        filter = req.filter
-        dateFilter = req.dateFilter
-        search = ""
-        selectionMode = false
-        selectedIDs.removeAll()
     }
 
     private func sectionHeader(_ group: (key: String, items: [CheckoutPerson])) -> some View {
