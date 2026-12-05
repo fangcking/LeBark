@@ -6,9 +6,9 @@ struct PeopleView: View {
     @State private var search = ""
     /// 分段筛选由外部（今日页跳转）控制，用绑定而非页面出现后再改状态，避免首次创建时闪退
     @Binding var filter: Filter
+    /// 日期范围同样由外部注入：今日页三宫格跳转时设为「今天」，直接点 Tab 进入保持默认「本周」
+    @Binding var dateFilter: DateFilter
     @State private var toast: String?
-    // 默认显示本周：历史有几百条时，一进来只看本周，列表更轻量
-    @State private var dateFilter: DateFilter = .week
     // 多选模式：勾选若干人后批量改结账状态
     @State private var selectionMode = false
     @State private var selectedIDs: Set<UUID> = []
@@ -16,8 +16,10 @@ struct PeopleView: View {
     // 前台保持原布局（金额在最右侧），回前台自动恢复。
     @State private var compactAmountForBackground = false
 
-    init(filter: Binding<Filter> = .constant(.unchecked)) {
+    init(filter: Binding<Filter> = .constant(.unchecked),
+         dateFilter: Binding<DateFilter> = .constant(.week)) {
         self._filter = filter
+        self._dateFilter = dateFilter
     }
 
     enum Filter: String, CaseIterable { case unchecked = "未结账", checked = "已结账", all = "全部" }

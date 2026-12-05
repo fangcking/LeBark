@@ -1,8 +1,10 @@
 import SwiftUI
 
-/// 从今日页三宫格跳转到结账名单页时要选中的分段。
+/// 从今日页三宫格跳转到结账名单页时要选中的分段与日期范围。
 struct PeopleJump {
     var filter: PeopleView.Filter
+    // 今日页入口固定带「今天」；直接点 Tab 进入则保留默认「本周」
+    var dateFilter: PeopleView.DateFilter = .week
 }
 
 struct ContentView: View {
@@ -12,15 +14,16 @@ struct ContentView: View {
     // store/sync 已在 LeBarkApp 注入环境，各子视图各自声明即可正常访问。
 
     @State private var tabSelection = 0
-    // 结账名单的分段筛选：由今日页三宫格在跳转前设置好，通过绑定传给结账名单页。
+    // 结账名单的分段/日期筛选：由今日页三宫格在跳转前一次性设置好，通过绑定传给页面。
     // 关键：不在结账名单页的 onAppear/onChange 里改状态——首次打开时页面
     // 刚创建就改筛选，会和 SwiftUI 首次布局冲突导致闪退（已实测定位）。
-    @State private var peopleFilter: PeopleView.Filter = .unchecked
+    // 用一个 State 整体替换，保证两个筛选条件同一次更新，不会出现中间态。
+    @State private var peopleJump = PeopleJump(filter: .unchecked)
 
     var body: some View {
         TabView(selection: $tabSelection) {
             TodayView { jump in
-                peopleFilter = jump.filter
+                peopleJump = jump
                 tabSelection = 1 // 结账名单
             }
             .tabItem {
@@ -28,7 +31,7 @@ struct ContentView: View {
             }
             .tag(0)
 
-            PeopleView(filter: $peopleFilter)
+            PeopleView(filter: $peopleJump.filter, dateFilter: $peopleJump.dateFilter)
                 .tabItem {
                     Label("结账名单", systemImage: "person.3.fill")
                 }
