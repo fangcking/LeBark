@@ -4,6 +4,7 @@
 static NSString *const kQMRulesKey       = @"com.qmdeclutter.rules.v3";
 static NSString *const kQMEnabledKey     = @"com.qmdeclutter.enabled.v3";
 static NSString *const kQMWhitelistKey   = @"com.qmdeclutter.whitelist.v3";
+static NSString *const kQMExcludedKey    = @"com.qmdeclutter.excluded.v4";
 static NSString *const kQMWLModeKey      = @"com.qmdeclutter.wlmode.v3";
 static NSString *const kQMDiscoveredKey  = @"com.qmdeclutter.discovered.v3";
 static NSString *const kQMHitCountKey    = @"com.qmdeclutter.hits.v3";
@@ -117,9 +118,12 @@ static NSArray<NSDictionary *> *QMDefaultRuleDicts(void) {
         @{ @"id": @"hotwords", @"group": @"顶部", @"enabled": @YES,
            @"classes": @[@"QMRecommendWordRollView"], @"action": @"hide" },
         // 会员卡运营位 / 我的页顶部图标
+        // 注意：纯文本规则必须限定到叶子控件，否则命中容器会整页消失。
         @{ @"id": @"cash", @"group": @"我的", @"enabled": @YES,
+           @"classes": @[@"UILabel", @"UIButton", @"YYLabel"],
            @"texts": @[@"领现金"], @"action": @"hide" },
         @{ @"id": @"task_center", @"group": @"我的", @"enabled": @YES,
+           @"classes": @[@"UILabel", @"UIButton", @"YYLabel"],
            @"texts": @[@"任务中心"], @"action": @"hide" },
     ];
 }
@@ -128,7 +132,7 @@ static NSArray<NSDictionary *> *QMDefaultRuleDicts(void) {
 
 @interface QMRules ()
 @property (nonatomic, strong) NSMutableArray<QMRule *> *rules;
-@property (nonatomic, strong) NSMutableArray<NSString *> *whitelist;      // 允许显示的 cell 类名
+@property (nonatomic, strong) NSMutableSet<NSString *> *excluded;         // 用户关掉的板块（v0.3 显式排除）
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *discovered; // 采集到的板块
 @property (nonatomic, assign) NSUInteger hitCount;
 @end
@@ -154,11 +158,11 @@ static NSArray<NSDictionary *> *QMDefaultRuleDicts(void) {
             if ([obj isKindOfClass:[NSDictionary class]]) [arr addObject:[QMRule ruleWithDict:obj]];
         }
         _rules = arr;
-        // 白名单：首次装留空 = 不过滤（绝不误伤），采集后由用户自己勾选。
-        // 白名单为空时 cellAllowed 恒返回 YES，页面保持原样，直到用户第一次选择。
-        NSArray *wl = [d arrayForKey:kQMWhitelistKey];
-        if (!wl) wl = @[];
-        _whitelist = [NSMutableArray arrayWithArray:wl];
+        // 显式排除列表：默认全显示，只有用户主动关掉的板块才隐藏。
+        // 迁移：v0.2 的 whitelist 语义是「勾选=显示」，与其互补的集合即「未勾选=隐藏」，
+        // 但那会让新页面白屏，故 v0.3 起不再读 whitelist，改用 excluded（关掉的才隐藏）。
+        NSArray *ex = [d arrayForKey:kQMExcludedKey];
+        _excluded = [NSMutableSet setWithArray:(ex ?: @[])];
         // 采集记录
         NSArray *disc = [d arrayForKey:kQMDiscoveredKey];
         _discovered = [NSMutableArray arrayWithArray:(disc ?: @[])];
@@ -176,8 +180,8 @@ static NSArray<NSDictionary *> *QMDefaultRuleDicts(void) {
     for (QMRule *r in _rules) [dicts addObject:[r dictValue]];
     [d setObject:dicts forKey:kQMRulesKey];
 }
-- (void)saveWhitelist {
-    [[NSUserDefaults standardUserDefaults] setObject:_whitelist forKey:kQMWhitelistKey];
+- (void)saveExcluded {
+    [[NSUserDefaults standardUserDefaults] setObject:[_excluded allObjects] forKey:kQMExcludedKey];
 }
 - (void)saveDiscovered {
     [[NSUserDefaults standardUserDefaults] setObject:_discovered forKey:kQMDiscoveredKey];
@@ -206,31 +210,39 @@ static NSArray<NSDictionary *> *QMDefaultRuleDicts(void) {
 
 #pragma mark - 白名单逻辑
 
-- (BOOL)cellAllowed:(NSString *)cls {
-    if (!cls) return NO;
-    // 白名单为空 = 不过滤（首次安装安全，不会白屏）
-    if (self.whitelist.count == 0) return YES;
-    for (NSString *allowed in self.whitelist) {
-        if ([cls isEqualToString:allowed]) return YES;
-        // 子类匹配：白名单里是父类，实际 cell 是子类也算允许
-        Class c = NSClassFromString(allowed);
-        Class actual = NSClassFromString(cls);
-        if (c && actual && [actual isSubclassOfClass:c]) return YES;
+// 显式排除：默认全显示，只有用户主动关掉的板块才隐藏。
+// 关键：未知 key（新页面还没采集过）一律返回 YES，杜绝白屏。
+- (BOOL)cellAllowed:(NSString *)key {
+    if (!key.length) return YES;
+    if ([self.excluded containsObject:key]) return NO;
+    // 子类匹配：用户关掉的是父类特征，子类板块也一并隐藏
+    Class actual = NSClassFromString(key);
+    for (NSString *ex in self.excluded) {
+        if ([ex isEqualToString:key]) return NO;
+        Class c = NSClassFromString(ex);
+        if (c && actual && [actual isSubclassOfClass:c]) return NO;
     }
-    return NO;
+    return YES;
 }
 
-- (void)setCellClass:(NSString *)cls allowed:(BOOL)allowed {
-    if (!cls.length) return;
-    BOOL has = [self.whitelist containsObject:cls];
-    if (allowed && !has) [self.whitelist addObject:cls];
-    if (!allowed && has) [self.whitelist removeObject:cls];
-    [self saveWhitelist];
+- (void)setCellClass:(NSString *)key allowed:(BOOL)allowed {
+    if (!key.length) return;
+    if (allowed) [self.excluded removeObject:key];
+    else [self.excluded addObject:key];
+    [self saveExcluded];
 }
 
 - (void)clearWhitelist {
-    [self.whitelist removeAllObjects];
-    [self saveWhitelist];
+    [self.excluded removeAllObjects];
+    [self saveExcluded];
+}
+
+- (void)hideAllDiscovered {
+    for (NSDictionary *d in self.discovered) {
+        NSString *key = d[@"key"] ?: d[@"class"];
+        if (key.length) [self.excluded addObject:key];
+    }
+    [self saveExcluded];
 }
 
 - (NSArray<QMDiscoveredCell *> *)discoveredCells {
@@ -273,11 +285,9 @@ static NSArray<NSDictionary *> *QMDefaultRuleDicts(void) {
 }
 
 - (void)selectAllDiscovered {
-    for (NSDictionary *d in self.discovered) {
-        NSString *key = d[@"key"] ?: d[@"class"];
-        if (key.length && ![self.whitelist containsObject:key]) [self.whitelist addObject:key];
-    }
-    [self saveWhitelist];
+    // 全部显示 = 清空排除列表（兼容面板上的「全选保留」按钮）
+    [self.excluded removeAllObjects];
+    [self saveExcluded];
 }
 
 @end
@@ -294,6 +304,13 @@ static BOOL QMIsProtected(UIView *v) {
     if ([v isKindOfClass:[UIWindow class]]) return YES;
     if ([v isKindOfClass:[UINavigationBar class]]) return YES;
     if ([v isKindOfClass:[UITabBar class]]) return YES;
+    // 容器硬保护：列表 / cell / 滚动视图一旦被隐藏，整页就空白了。
+    // 这些只能隐藏它们内部的叶子控件，绝不能隐藏自身。
+    if ([v isKindOfClass:[UITableView class]] ||
+        [v isKindOfClass:[UITableViewCell class]] ||
+        [v isKindOfClass:[UICollectionView class]] ||
+        [v isKindOfClass:[UICollectionViewCell class]] ||
+        [v isKindOfClass:[UIScrollView class]]) return YES;
     NSString *cls = NSStringFromClass([v class]);
     if ([cls hasPrefix:@"QMDeclutter"]) return YES;
     if ([cls containsString:@"QMNavSearchBar"]) return YES;  // 搜索框永久保护
@@ -311,7 +328,7 @@ static void QMWalkAndHide(UIView *v, QMRules *rules, int depth, BOOL *changed) {
             if (r.action == QMActionHide) {
                 v.hidden = YES;
                 QMMarkHidden(v);
-            } else if (v.superview && !v.superview.hidden) {
+            } else if (v.superview && !v.superview.hidden && !QMIsProtected(v.superview)) {
                 v.superview.hidden = YES;
                 QMMarkHidden(v.superview);
             }

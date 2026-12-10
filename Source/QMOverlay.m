@@ -183,7 +183,7 @@ static const CGFloat kEdgeMargin = 8;
     panel.hidden = YES;
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14, 10, kPanelWidth - 28, 20)];
-    title.text = @"QQ音乐界面净化 · v0.2";
+    title.text = @"QQ音乐界面净化 · v0.3";
     title.textColor = [UIColor whiteColor];
     title.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
     [panel addSubview:title];
@@ -217,16 +217,16 @@ static const CGFloat kEdgeMargin = 8;
     self.boardList = bl;
 
     // 按钮区
-    [self makeButtonWithTitle:@"全选保留" action:@selector(selectAllTapped) frame:CGRectMake(10, 404, 104, 32) into:panel tag:0];
-    [self makeButtonWithTitle:@"清空" action:@selector(clearTapped) frame:CGRectMake(120, 404, 96, 32) into:panel tag:0];
+    [self makeButtonWithTitle:@"全部显示" action:@selector(selectAllTapped) frame:CGRectMake(10, 404, 104, 32) into:panel tag:0];
+    [self makeButtonWithTitle:@"全部隐藏" action:@selector(hideAllTapped) frame:CGRectMake(120, 404, 96, 32) into:panel tag:0];
     [self makeButtonWithTitle:@"重新检测" action:@selector(refreshTapped) frame:CGRectMake(222, 404, 108, 32) into:panel tag:0];
 
     [self makeButtonWithTitle:@"复制报告" action:@selector(copyTapped) frame:CGRectMake(10, 442, 104, 32) into:panel tag:101];
     [self makeButtonWithTitle:@"总开关 开" action:@selector(masterTapped) frame:CGRectMake(120, 442, 96, 32) into:panel tag:102];
-    [self makeButtonWithTitle:@"白名单 开" action:@selector(wlTapped) frame:CGRectMake(222, 442, 108, 32) into:panel tag:103];
+    [self makeButtonWithTitle:@"过滤 开" action:@selector(wlTapped) frame:CGRectMake(222, 442, 108, 32) into:panel tag:103];
 
     UILabel *foot = [[UILabel alloc] initWithFrame:CGRectMake(12, 480, kPanelWidth - 24, 16)];
-    foot.text = @"开关板块后切到对应页面滚动一次生效";
+    foot.text = @"绿色=显示，灰色=隐藏；新板块默认显示";
     foot.textColor = [UIColor colorWithWhite:0.5 alpha:1];
     foot.font = [UIFont systemFontOfSize:10];
     [panel addSubview:foot];
@@ -244,7 +244,7 @@ static const CGFloat kEdgeMargin = 8;
     UIButton *m = [self.panel viewWithTag:102];
     [m setTitle:[QMRules shared].enabled ? @"总开关 开" : @"总开关 关" forState:UIControlStateNormal];
     UIButton *w = [self.panel viewWithTag:103];
-    [w setTitle:[QMRules shared].whitelistMode ? @"白名单 开" : @"白名单 关" forState:UIControlStateNormal];
+    [w setTitle:[QMRules shared].whitelistMode ? @"过滤 开" : @"过滤 关" forState:UIControlStateNormal];
 }
 
 - (void)tabChanged:(UISegmentedControl *)seg {
@@ -268,8 +268,8 @@ static const CGFloat kEdgeMargin = 8;
     [self.boardList.tableView reloadData];
 }
 
-- (void)clearTapped {
-    [[QMRules shared] clearWhitelist];
+- (void)hideAllTapped {
+    [[QMRules shared] hideAllDiscovered];
     [self.boardList.tableView reloadData];
 }
 

@@ -82,7 +82,7 @@ jobs:
           git push -f origin "$TAG" >/dev/null 2>&1 || true
           gh release create "$TAG" QMDeclutter.deb QMDeclutter.dylib \
             --title "QMDeclutter QQ音乐界面净化（巨魔 deb）" \
-            --notes "v0.2 白名单加法模式：信息流板块自动采集，勾选保留项，其余自动隐藏；顶部乐馆/直播 tab、热搜词等直接隐藏。悬浮球面板含「板块」「诊断」两页。" \
+            --notes "v0.3 修复「我的」页白屏：板块过滤改为显式排除（默认全显示，只隐藏用户关掉的），未知新板块一律显示；文本规则限定叶子控件，列表/cell/滚动视图加硬保护。面板开关：绿色=显示，灰色=隐藏。" \
             --target "$GITHUB_SHA"
           echo "DEB 直链： https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/QMDeclutter.deb"
           echo "DYLIB 直链： https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/QMDeclutter.dylib"

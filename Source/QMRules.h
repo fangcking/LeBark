@@ -42,14 +42,17 @@ typedef NS_ENUM(NSInteger, QMAction) {
 - (void)restoreDefaults;
 - (void)setEnabled:(BOOL)enabled;
 
-// —— 信息流白名单 ——
-- (void)setWhitelistMode:(BOOL)on;
-- (BOOL)cellAllowed:(NSString *)cls;                    // 是否在白名单（含子类匹配）
-- (void)setCellClass:(NSString *)cls allowed:(BOOL)allowed;
+// —— 信息流板块过滤 ——
+// v0.3 起改为「显式排除」：默认全部显示，只有用户在面板里关掉的板块才压缩高度。
+// 这样切到尚未采集过的新页面时不会整页空白；新板块先显示，用户再决定是否关掉。
+- (void)setWhitelistMode:(BOOL)on;                       // 信息流过滤总开关（兼容旧字段名）
+- (BOOL)cellAllowed:(NSString *)key;                     // 是否被允许显示（未被用户排除）
+- (void)setCellClass:(NSString *)key allowed:(BOOL)allowed;
 - (NSArray<QMDiscoveredCell *> *)discoveredCells;
 - (void)recordCellClass:(NSString *)cls feature:(NSString *)feature text:(NSString *)text;  // hook 里采集，去重
-- (void)selectAllDiscovered;
-- (void)clearWhitelist;
+- (void)selectAllDiscovered;                             // 全部显示（清空排除列表）
+- (void)clearWhitelist;                                  // 全部显示（兼容旧调用）
+- (void)hideAllDiscovered;                               // 全部隐藏（把已采集板块加入排除列表）
 
 - (NSUInteger)hitCount;
 - (void)resetHitCount;
