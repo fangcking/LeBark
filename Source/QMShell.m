@@ -227,6 +227,38 @@ static UIView *QMAnchorViewByText(UIView *root, NSArray<NSString *> *keywords, C
     return QMAnchorViewByTextInRange(root, keywords, 0, maxY);
 }
 
+// 最近播放标题行：官方是横跨整行的 UIButton（诊断 0,391 430x30），
+// 位于 QMMyMusicV21RecentPlaySongView / QMMyMusicV4RecentPlayCardView 卡片区上方。
+// 旧逻辑按文案在 y=445~515 找，完全错过标题行 → "最近未锚定"。
+// 这里用结构判据：UIButton + 宽度≥70%屏宽 + 紧邻推荐卡上方，类名/结构比文案稳。
+static UIView *QMAnchorRecentTitleButton(UIView *root, NSArray<UIView *> *all) {
+    CGFloat W = root.bounds.size.width;
+    if (W <= 0) W = [UIScreen mainScreen].bounds.size.width;
+    CGFloat cardTop = CGFLOAT_MAX;
+    for (UIView *v in all) {
+        if (!QMClassContains(v, @"RecentPlay")) continue;
+        CGRect f = QMFrameIn(v, root);
+        if (f.origin.y < 350 || f.origin.y > 520) continue;
+        cardTop = MIN(cardTop, f.origin.y);
+    }
+    UIView *best = nil;
+    CGFloat bestScore = -CGFLOAT_MAX;
+    for (UIView *v in all) {
+        if (![v isKindOfClass:[UIButton class]]) continue;
+        CGRect f = QMFrameIn(v, root);
+        if (f.size.width < W * 0.7) continue;
+        if (f.origin.y < 350 || f.origin.y > 430) continue;
+        if (cardTop != CGFLOAT_MAX && (f.origin.y > cardTop || cardTop - f.origin.y > 80)) continue;
+        CGFloat score = f.size.width;
+        UIView *cell = v.superview;
+        while (cell && ![cell isKindOfClass:[UITableViewCell class]]) cell = cell.superview;
+        NSString *cellCls = cell ? NSStringFromClass([cell class]) : @"";
+        if ([cellCls rangeOfString:@"RecommendTitle"].location != NSNotFound) score += 10000;
+        if (score > bestScore) { bestScore = score; best = v; }
+    }
+    return best;
+}
+
 // 三张卡片的锚点：直接用已按位置排序的 tileViews，不再依赖文字顺序。
 // 每个 tile 取其自身作为锚点；QMTapOfficialView 会对锚点中心发真实触摸，
 // UIKit hitTest 官方页自己命中卡片，因此顺序正确即可，不会点错到会员中心。
@@ -278,7 +310,9 @@ static void QMAnchorEntrances(QMShellData *data, UIView *root) {
     // 新逻辑：按文案锚到红框里的 label/图标；收藏/已购限 y<445，最近播放限 y<500。
     data.likeAnchor      = QMAnchorViewByTextInRange(root, @[@"收藏"], 350, 445);
     data.purchasedAnchor = QMAnchorViewByTextInRange(root, @[@"已购", @"已购买"], 350, 445);
-    data.recentAnchor    = QMAnchorViewByTextInRange(root, @[@"最近播放", @"最近"], 445, 515);
+    // 最近播放：整行按钮，不用文案（旧版在 445~515 找不到 → 未锚定）
+    data.recentAnchor = QMAnchorRecentTitleButton(root, sAll);
+    if (!data.recentAnchor) data.recentAnchor = QMAnchorViewByTextInRange(root, @[@"最近播放"], 360, 430);
 
     // 图标兜底：若文案锚定失败（图标+文字分属不同 view），在心形/购物袋位置
     // 找可点击图标。y 430~530 是红框图标区，按 x 左/右区分收藏与已购。
@@ -1015,6 +1049,16 @@ static BOOL QMTapAnchor(UIView *anchor) {
     return QMTapOfficialView(anchor, NULL);
 }
 
+// 可靠入口：合成触摸只发给 hitTest 命中的那一个 view，不会往响应链上传。
+// 最近播放标题/歌单 tab 这类入口，命中的是无 target 的 UIButton 或 cell，
+// 合成触摸"命中但无动作"。先沿祖先找真正有 action 的 UIControl / cell 代理，
+// 再退化到合成触摸（覆盖自定义 touchesEnded）。
+static BOOL QMTapAnchorReliable(UIView *anchor) {
+    if (!anchor || !anchor.window) return NO;
+    if (QMInvokeControl(anchor) > 0) return YES;
+    return QMTapOfficialView(anchor, NULL);
+}
+
 - (void)cardTapped:(UIButton *)sender {
     QMShellData *d = self.data;
     BOOL done = NO;
@@ -1023,9 +1067,9 @@ static BOOL QMTapAnchor(UIView *anchor) {
             done = QMTapAnchor(d.likeAnchor);
             if (!done) done = QMForwardTapToKeywords(@[@"收藏"]);
             break;
-        case 2:  // 最近播放（红框标题行）
-            done = QMTapAnchor(d.recentAnchor);
-            if (!done) done = QMForwardTapToKeywords(@[@"最近播放", @"最近"]);
+        case 2:  // 最近播放（红框标题行 = 整行 UIButton，不是封面卡片）
+            done = QMTapAnchorReliable(d.recentAnchor);
+            if (!done) done = QMForwardTapToKeywords(@[@"最近播放"]);
             break;
         case 3:  // 已购（红框购物袋）
             done = QMTapAnchor(d.purchasedAnchor);
@@ -1036,16 +1080,18 @@ static BOOL QMTapAnchor(UIView *anchor) {
             if (!done) done = QMForwardTapToKeywords(@[@"会员中心", @"绿钻会员"]);
             if (!done) done = QMForwardVipTap();
             break;
+        // 歌单入口走可靠路径：label 命中的是无 target 的 UIButton，
+        // 真实动作在 cell 的 didSelect，优先沿响应链找 cell/control 触发。
         case 5:  // 新建歌单
-            done = QMTapAnchor(d.createPlaylistAnchor);
+            done = QMTapAnchorReliable(d.createPlaylistAnchor);
             if (!done) done = QMForwardTapToKeywords(@[@"新建歌单", @"创建歌单"]);
             break;
         case 6:  // 自建歌单
-            done = QMTapAnchor(d.selfPlaylistAnchor);
+            done = QMTapAnchorReliable(d.selfPlaylistAnchor);
             if (!done) done = QMForwardTapToKeywords(@[@"自建歌单", @"我的歌单"]);
             break;
         case 7:  // 收藏歌单
-            done = QMTapAnchor(d.favPlaylistAnchor);
+            done = QMTapAnchorReliable(d.favPlaylistAnchor);
             if (!done) done = QMForwardTapToKeywords(@[@"收藏歌单", @"我喜欢的音乐"]);
             break;
         default: break;
@@ -1265,7 +1311,7 @@ static void QMMyViewDidAppearHook(id self, SEL _cmd, BOOL animated) {
     shown = 0;
     for (UILabel *l in labels) {
         CGRect f = QMFrameIn(l, vc.view);
-        if (f.origin.y > 380) continue;  // 只看顶部区域
+        if (f.origin.y > 720) continue;  // 覆盖歌单入口区
         [s appendFormat:@"  %@ | %.0f,%.0f | %.0fpt | %@\n",
             NSStringFromClass([l class]), f.origin.x, f.origin.y, l.font.pointSize, l.text];
         if (++shown >= 50) break;
@@ -1277,7 +1323,7 @@ static void QMMyViewDidAppearHook(id self, SEL _cmd, BOOL animated) {
     shown = 0;
     for (UIView *v in all) {
         CGRect f = QMFrameIn(v, vc.view);
-        if (f.origin.y > 560 || f.size.width < 20 || f.size.height < 20) continue;
+        if (f.origin.y > 720 || f.size.width < 20 || f.size.height < 20) continue;
         BOOL act = [v isKindOfClass:[UIControl class]] || v.gestureRecognizers.count > 0;
         if (!act) continue;
         NSMutableArray<NSString *> *acts = [NSMutableArray array];

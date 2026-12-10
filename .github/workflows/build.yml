@@ -77,6 +77,6 @@ jobs:
           git push -f origin "$TAG" >/dev/null 2>&1 || true
           gh release create "$TAG" QMDeclutter.dylib \
             --title "QMDeclutter QQ音乐界面净化（dylib 注入）" \
-            --notes "v1.3 红框入口校准：真机确认喜欢/最近/已购其实是红框里的收藏(心形)/最近播放(标题行)/已购(购物袋)，旧版错误锚到下方三张封面卡片。改为按文案+精确 y 区间锚定红框三入口；设置去掉 actionable 限制并取右上角最右图标；收藏歌单同行子串精确定位；诊断显示锚点实际命中控件。仅交付 dylib。" \
+            --notes "v1.5 入口修复：会员/喜欢/已购保持已验证可用的文案锚定不动；最近播放改为结构锚定整行 UIButton（旧版按文案在 445~515 区间找不到 → 未锚定）；新建/自建/收藏歌单改走可靠路径，先沿祖先找有 action 的 UIControl 或 cell 的 didSelect，再退化到合成触摸，修复命中按钮但无动作；诊断覆盖到 y=720 含歌单入口区。仅交付 dylib。" \
             --target "$GITHUB_SHA"
           echo "DYLIB 直链： https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/QMDeclutter.dylib"
