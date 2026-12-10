@@ -28,7 +28,7 @@ static QMShellData *QMShellCurrentData;
 @property (nonatomic, strong) UIView *purchasedAnchor;
 @property (nonatomic, strong) UIView *memberAnchor;
 @property (nonatomic, strong) UIView *settingAnchor;
-@property (nonatomic, strong) UIView *newPlaylistAnchor;
+@property (nonatomic, strong) UIView *createPlaylistAnchor;
 @property (nonatomic, strong) UIView *selfPlaylistAnchor;
 @property (nonatomic, strong) UIView *favPlaylistAnchor;
 @end
@@ -53,7 +53,7 @@ static QMShellData *QMMergeShellData(QMShellData *fresh, QMShellData *stored) {
     if (!fresh.purchasedAnchor) fresh.purchasedAnchor = stored.purchasedAnchor;
     if (!fresh.memberAnchor) fresh.memberAnchor = stored.memberAnchor;
     if (!fresh.settingAnchor) fresh.settingAnchor = stored.settingAnchor;
-    if (!fresh.newPlaylistAnchor) fresh.newPlaylistAnchor = stored.newPlaylistAnchor;
+    if (!fresh.createPlaylistAnchor) fresh.createPlaylistAnchor = stored.createPlaylistAnchor;
     if (!fresh.selfPlaylistAnchor) fresh.selfPlaylistAnchor = stored.selfPlaylistAnchor;
     if (!fresh.favPlaylistAnchor) fresh.favPlaylistAnchor = stored.favPlaylistAnchor;
     if (fresh.covers.count < 3 && stored.covers.count) {
@@ -279,7 +279,7 @@ static void QMAnchorEntrances(QMShellData *data, UIView *root) {
     // 会员中心 / 新建歌单 / 自建歌单 / 收藏歌单：按各自专属文案锚定，
     // 只在页面加载结构完整时做一次；之后点击直接用对象，不再现场搜索。
     data.memberAnchor = QMAnchorViewByText(root, @[@"会员中心", @"绿钻会员"], 400);
-    data.newPlaylistAnchor = QMAnchorViewByText(root, @[@"新建歌单", @"创建歌单", @"导入歌单", @"+ 新建歌单"], 0);
+    data.createPlaylistAnchor = QMAnchorViewByText(root, @[@"新建歌单", @"创建歌单", @"导入歌单", @"+ 新建歌单"], 0);
     data.selfPlaylistAnchor = QMAnchorViewByText(root, @[@"自建歌单", @"我的歌单"], 0);
     data.favPlaylistAnchor = QMAnchorViewByText(root, @[@"收藏歌单", @"我喜欢的音乐"], 0);
 }
@@ -983,7 +983,7 @@ static BOOL QMTapAnchor(UIView *anchor) {
             if (!done) done = QMForwardVipTap();
             break;
         case 5:  // 新建歌单
-            done = QMTapAnchor(d.newPlaylistAnchor);
+            done = QMTapAnchor(d.createPlaylistAnchor);
             if (!done) done = QMForwardTapToKeywords(@[@"新建歌单", @"创建歌单"]);
             break;
         case 6:  // 自建歌单
@@ -1161,20 +1161,22 @@ static void QMMyViewDidAppearHook(id self, SEL _cmd, BOOL animated) {
 
     // 锚点命中情况：下次若某入口点不动/跳错，看这里就知道锚到了哪个官方对象。
     [s appendFormat:@"\n【入口锚点 · ✓=已锚定 ✗=未锚定】\n"];
-    NSDictionary<NSString *, UIView *> *anchors = @{
-        @"喜欢": d.likeAnchor ?: [NSNull null], @"最近": d.recentAnchor ?: [NSNull null],
-        @"已购": d.purchasedAnchor ?: [NSNull null], @"会员中心": d.memberAnchor ?: [NSNull null],
-        @"设置": d.settingAnchor ?: [NSNull null], @"新建歌单": d.newPlaylistAnchor ?: [NSNull null],
-        @"自建歌单": d.selfPlaylistAnchor ?: [NSNull null], @"收藏歌单": d.favPlaylistAnchor ?: [NSNull null],
-    };
-    for (NSString *k in @[@"喜欢", @"最近", @"已购", @"会员中心", @"设置", @"新建歌单", @"自建歌单", @"收藏歌单"]) {
-        UIView *a = anchors[k];
-        if ([a isKindOfClass:[UIView class]]) {
+    NSArray<NSString *> *anchorNames = @[@"喜欢", @"最近", @"已购", @"会员中心", @"设置", @"新建歌单", @"自建歌单", @"收藏歌单"];
+    NSArray *anchorViews = @[
+        d.likeAnchor ?: [NSNull null], d.recentAnchor ?: [NSNull null],
+        d.purchasedAnchor ?: [NSNull null], d.memberAnchor ?: [NSNull null],
+        d.settingAnchor ?: [NSNull null], d.createPlaylistAnchor ?: [NSNull null],
+        d.selfPlaylistAnchor ?: [NSNull null], d.favPlaylistAnchor ?: [NSNull null]
+    ];
+    for (NSUInteger i = 0; i < anchorNames.count && i < anchorViews.count; i++) {
+        id av = anchorViews[i];
+        UIView *a = [av isKindOfClass:[UIView class]] ? (UIView *)av : nil;
+        if (a) {
             CGRect af = QMFrameIn(a, vc.view);
-            [s appendFormat:@"  ✓ %@ → %@ | %.0f,%.0f %.0fx%.0f\n", k, NSStringFromClass([a class]),
+            [s appendFormat:@"  ✓ %@ → %@ | %.0f,%.0f %.0fx%.0f\n", anchorNames[i], NSStringFromClass([a class]),
                 af.origin.x, af.origin.y, af.size.width, af.size.height];
         } else {
-            [s appendFormat:@"  ✗ %@ → 未锚定\n", k];
+            [s appendFormat:@"  ✗ %@ → 未锚定\n", anchorNames[i]];
         }
     }
 
