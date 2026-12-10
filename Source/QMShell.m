@@ -115,7 +115,15 @@ static QMShellData *QMExtractData(UIView *root) {
     for (UILabel *l in labels) [texts addObject:l.text];
     data.allTexts = texts;
 
-    // ---- 昵称：按屏幕 y 排序，取顶部区域里字号最大的合格文字 ----
+    // ---- 昵称：优先官方 QMIdentityNicknameLabel（类名即语义，最稳） ----
+    Class nickCls = NSClassFromString(@"QMIdentityNicknameLabel");
+    for (UIView *v in all) {
+        if (nickCls && [v isKindOfClass:nickCls] && [v isKindOfClass:[UILabel class]]) {
+            NSString *t = ((UILabel *)v).text;
+            if (t.length) { data.nickname = t; break; }
+        }
+    }
+    // ---- 兜底：按屏幕 y 排序，取顶部区域里字号最大的合格文字 ----
     NSMutableArray<UILabel *> *cands = [NSMutableArray array];
     for (UILabel *l in labels) {
         CGRect f = QMFrameIn(l, root);
@@ -130,63 +138,89 @@ static QMShellData *QMExtractData(UIView *root) {
         if (fa.origin.y > fb.origin.y + 20) return NSOrderedDescending;
         return b.font.pointSize > a.font.pointSize ? NSOrderedDescending : NSOrderedAscending;
     }];
-    data.nickname = cands.firstObject.text;
+    if (!data.nickname.length) data.nickname = cands.firstObject.text;
 
-    // ---- VIP：顶部区域里含 VIP / 绿钻 的文字 ----
+    // ---- VIP / 会员状态：优先「会员还有N天到期」，其次 VIP / 绿钻 ----
     for (UILabel *l in labels) {
-        CGRect f = QMFrameIn(l, root);
-        if (f.origin.y > 320) continue;
-        if ([l.text rangeOfString:@"VIP"].location != NSNotFound ||
-            [l.text rangeOfString:@"绿钻"].location != NSNotFound) {
+        if ([l.text rangeOfString:@"会员还有"].location != NSNotFound &&
+            [l.text rangeOfString:@"到期"].location != NSNotFound) {
             data.vipText = l.text;
             break;
         }
     }
+    if (!data.vipText.length) {
+        for (UILabel *l in labels) {
+            CGRect f = QMFrameIn(l, root);
+            if (f.origin.y > 320) continue;
+            if ([l.text rangeOfString:@"VIP"].location != NSNotFound ||
+                [l.text rangeOfString:@"绿钻"].location != NSNotFound) {
+                data.vipText = l.text;
+                break;
+            }
+        }
+    }
 
-    // ---- 头像：顶部区域内、左侧、40~110pt、接近正方、非 template 的图 ----
+    // ---- 头像：优先 UIImageViewWithKeyInfo（QQ音乐专用头像控件），左上角用户卡内 ----
     UIImageView *avatar = nil;
     CGFloat bestScore = -CGFLOAT_MAX;
     for (UIImageView *iv in images) {
         if (QMTemplateImage(iv)) continue;
+        CGRect f = QMFrameIn(iv, root);
+        if (f.origin.x > 90 || f.origin.y < 120 || f.origin.y > 220) continue;  // 用户卡头像区
+        if (f.size.width < 40 || f.size.width > 120) continue;
         UIImage *img = QMVisibleImage(iv);
         CGSize s = img.size;
         if (s.width < 40 || s.height < 40) continue;
         if (s.width / s.height < 0.75 || s.width / s.height > 1.33) continue;
-        CGRect f = QMFrameIn(iv, root);
-        if (f.origin.y < 40 || f.origin.y > 300) continue;
-        if (f.size.width < 30 || f.size.width > 110) continue;
-        CGFloat score = 120 - f.origin.x - fabs(f.size.width - 52) * 2 - f.origin.y * 0.05;
+        NSString *cls = NSStringFromClass([iv class]);
+        // 头像控件加权最高，其次是画面里排在前面的（QQ企鹅那张）
+        CGFloat score = ([cls rangeOfString:@"WithKeyInfo"].location != NSNotFound ? 1000 : 0)
+                      + 120 - f.origin.x - f.origin.y * 0.05;
         if (score > bestScore) { bestScore = score; avatar = iv; }
     }
     data.avatar = QMVisibleImage(avatar);
 
-    // ---- 封面：所有非 template 的大方图，按位置排序，去重取前 3 ----
+    // ---- 封面：优先 QQ音乐专用封面控件 UIImageViewWithKeyInfo，位置在 tile 区 (y 140~260) ----
+    // 诊断确认：真封面是 UIImageViewWithKeyInfo（150x150 / 300x300 / 600x600），
+    // 普通 UIImageView 里的黑心/黑包是 tab 图标，绝不能当封面。
     NSMutableArray<UIImageView *> *coverCands = [NSMutableArray array];
     for (UIImageView *iv in images) {
         if (QMTemplateImage(iv)) continue;
+        NSString *cls = NSStringFromClass([iv class]);
+        BOOL isKey = [cls rangeOfString:@"WithKeyInfo"].location != NSNotFound;
+        CGRect f = QMFrameIn(iv, root);
+        if (f.origin.y < 130 || f.origin.y > 280) continue;             // tile 区
+        if (f.size.width < 40) continue;
         UIImage *img = QMVisibleImage(iv);
         CGSize s = img.size;
         if (s.width < 60 || s.height < 60) continue;
         if (s.width / s.height < 0.7 || s.width / s.height > 1.4) continue;
-        CGRect f = QMFrameIn(iv, root);
-        if (f.size.width > root.bounds.size.width * 0.8) continue;      // 全屏背景
-        if (f.size.height > root.bounds.size.height * 0.6) continue;
-        if (f.origin.y < 60) continue;                                  // 状态栏/标题区
-        [coverCands addObject:iv];
+        // 只收 WithKeyInfo；若该类太少再退而求其次收普通大图
+        if (isKey || coverCands.count < 1) [coverCands addObject:iv];
+    }
+    // 若 WithKeyInfo 不足 3 张，补充 tile 区其他大图
+    if (coverCands.count < 3) {
+        for (UIImageView *iv in images) {
+            if ([coverCands containsObject:iv] || QMTemplateImage(iv)) continue;
+            CGRect f = QMFrameIn(iv, root);
+            if (f.origin.y < 130 || f.origin.y > 280 || f.size.width < 60) continue;
+            UIImage *img = QMVisibleImage(iv);
+            if (img.size.width < 80) continue;
+            [coverCands addObject:iv];
+            if (coverCands.count >= 3) break;
+        }
     }
     [coverCands sortUsingComparator:^NSComparisonResult(UIImageView *a, UIImageView *b) {
         CGRect fa = QMFrameIn(a, root), fb = QMFrameIn(b, root);
-        if (fa.origin.y < fb.origin.y - 20) return NSOrderedAscending;
-        if (fa.origin.y > fb.origin.y + 20) return NSOrderedDescending;
         return fa.origin.x < fb.origin.x ? NSOrderedAscending : NSOrderedDescending;
     }];
     NSMutableArray<UIImage *> *covers = [NSMutableArray array];
-    CGRect last = CGRectZero;
+    NSInteger lastX = -1000;
     for (UIImageView *iv in coverCands) {
         CGRect f = QMFrameIn(iv, root);
-        if (CGRectIntersectsRect(f, CGRectInset(last, -12, -12))) continue;
+        if (fabs(f.origin.x - lastX) < 40) continue;  // 同一列只取一张
         UIImage *img = QMVisibleImage(iv);
-        if (img) { [covers addObject:img]; last = f; }
+        if (img) { [covers addObject:img]; lastX = f.origin.x; }
         if (covers.count >= 3) break;
     }
     data.covers = covers;
@@ -321,7 +355,7 @@ static void QMForwardTapToText(NSString *keyword) {
     }
 
     UIButton *play = [UIButton buttonWithType:UIButtonTypeSystem];
-    play.frame = CGRectMake(w - 40, w + 16, 26, 26);
+    play.frame = CGRectMake(w - 38, w - 4, 26, 26);  // 收进卡片内(高148)，避免被裁成半圆
     [play setImage:[UIImage systemImageNamed:@"play.circle.fill"] forState:UIControlStateNormal];
     play.tintColor = [UIColor colorWithWhite:0.3 alpha:1];
     play.tag = tag;
@@ -345,10 +379,10 @@ static void QMForwardTapToText(NSString *keyword) {
     CGFloat pad = 20;
     CGFloat y = 56;
 
-    // 标题
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(pad, y, 200, 40)];
-    title.text = @"Mine";
-    title.font = [UIFont boldSystemFontOfSize:30];
+    // 标题：简洁版不要英文 Mine 大标题，仅保留顶部小标题（更干净）
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(pad, y, 200, 30)];
+    title.text = @"";
+    title.font = [UIFont boldSystemFontOfSize:22];
     title.textColor = [UIColor colorWithWhite:0.1 alpha:1];
     [_scroll addSubview:title];
 
