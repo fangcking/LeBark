@@ -197,17 +197,6 @@ static BOOL QMIsNickname(NSString *t) {
 
 #pragma mark - 入口锚定（一次绑定，点击时零搜索）
 
-// 从 view 向上找最近的一个"可点击"祖先（UIControl 或带手势），最多 6 层。
-// 官方常把点击手势挂在容器上、文字在子 label 上，所以必须上溯才能锚到真正的响应对象。
-static UIView *QMClickableAncestor(UIView *v) {
-    UIView *cur = v;
-    for (int i = 0; cur && i < 6; i++) {
-        if ([cur isKindOfClass:[UIControl class]] || cur.gestureRecognizers.count > 0) return cur;
-        cur = cur.superview;
-    }
-    return nil;
-}
-
 // 在子树里按关键字找 label，返回其可点击祖先（找不到可点击祖先则退化到 label 本身）。
 static UIView *QMAnchorViewByTextInRange(UIView *root, NSArray<NSString *> *keywords, CGFloat minY, CGFloat maxY) {
     NSMutableArray<UILabel *> *labels = [NSMutableArray array];
@@ -773,15 +762,6 @@ static BOOL QMForwardTapToKeywords(NSArray<NSString *> *keywords) {
         }
     }
     return NO;
-}
-
-// 直接点击官方卡片视图（按顺序对应喜欢/最近/已购/自建/收藏），
-// 不再依赖官方文案是否叫“喜欢”“最近”。
-static BOOL QMForwardTapToTile(NSArray<UIView *> *tiles, NSUInteger index) {
-    if (index >= tiles.count) return NO;
-    UIView *tile = tiles[index];
-    if (QMTapOfficialView(tile, NULL)) return YES;
-    return QMInvokeControl(tile) > 0;
 }
 
 // 会员中心：官方文案匹配失败时，按会员相关类名/视图再找一次。
