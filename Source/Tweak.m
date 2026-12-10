@@ -21,16 +21,24 @@ __attribute__((constructor)) static void QMVersionSpoofEntry(void) {
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         // observer 必须强引用持有，否则 addObserverForName 返回的 token 立即释放 → 收不到通知。
         static id launchObs __attribute__((unused)) = nil, activeObs __attribute__((unused)) = nil;
+        static id sceneObs __attribute__((unused)) = nil;
         launchObs = [nc addObserverForName:UIApplicationDidFinishLaunchingNotification
                                     object:nil queue:[NSOperationQueue mainQueue]
                                usingBlock:^(NSNotification *note) { tryPresent(); }];
         activeObs = [nc addObserverForName:UIApplicationDidBecomeActiveNotification
                                     object:nil queue:[NSOperationQueue mainQueue]
                                usingBlock:^(NSNotification *note) { tryPresent(); }];
+        if (@available(iOS 13.0, *)) {
+            sceneObs = [nc addObserverForName:UISceneDidActivateNotification
+                                       object:nil queue:[NSOperationQueue mainQueue]
+                                  usingBlock:^(NSNotification *note) { tryPresent(); }];
+        }
 
-        NSArray *delays = @[@0.5, @2.0, @5.0, @10.0];
-        for (NSNumber *d in delays) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d.doubleValue * NSEC_PER_SEC)),
+        // 启动早期 scene / keyWindow 都可能还没就绪，密集重试到 15 秒；present 内部幂等，
+        // 成功后后续 block 直接返回，不会重复建窗。
+        for (NSInteger i = 1; i <= 30; i++) {
+            double delay = 0.5 * (double)i;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), tryPresent);
         }
     }

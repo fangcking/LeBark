@@ -62,23 +62,33 @@ static const CGFloat kEdge   = 10;
     return o;
 }
 
-// SceneDelegate 正确姿势：iOS 13+ 下 [UIApplication windows] 经常为空，
-// 必须遍历 connectedScenes 里的 UIWindowScene.windows（与 QMDeclutter 一致）。
+// SceneDelegate 架构关键：iOS 13+ 新建 UIWindow 必须 initWithWindowScene: 绑定场景，
+// 否则窗口不在任何 scene 的 windows 列表里，系统根本不渲染——表现为"注入成功但球不显示"。
+// 前台激活的 scene 优先；尚未激活但有 scene 也接受（启动早期即可挂载）。
+- (UIWindowScene *)activeScene {
+    if (@available(iOS 13.0, *)) {
+        UIApplication *app = [UIApplication sharedApplication];
+        UIWindowScene *fallback = nil;
+        for (UIScene *scene in app.connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            UIWindowScene *ws = (UIWindowScene *)scene;
+            if (ws.activationState == UISceneActivationStateForegroundActive) return ws;
+            if (!fallback) fallback = ws;
+        }
+        return fallback;
+    }
+    return nil;
+}
+
 - (UIWindow *)keyWindow {
     UIApplication *app = [UIApplication sharedApplication];
-    if (@available(iOS 13.0, *)) {
-        for (UIScene *scene in app.connectedScenes) {
-            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
-            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-                if (w.isKeyWindow && w != self.window) return w;
-            }
+    UIWindowScene *scene = [self activeScene];
+    if (scene) {
+        for (UIWindow *w in scene.windows) {
+            if (w.isKeyWindow && w != self.window) return w;
         }
-        for (UIScene *scene in app.connectedScenes) {
-            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
-            if (scene.activationState != UISceneActivationStateForegroundActive) continue;
-            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-                if (w != self.window && w.bounds.size.width > 0) return w;
-            }
+        for (UIWindow *w in scene.windows) {
+            if (w != self.window && w.bounds.size.width > 0) return w;
         }
     }
     for (UIWindow *w in app.windows) {
@@ -92,18 +102,31 @@ static const CGFloat kEdge   = 10;
     if (self.window && !self.window.hidden) return;
 
     UIWindow *key = [self keyWindow];
-    if (!key) return;  // 没有可用 window，等下次通知/重试（绝不拿 mainScreen 硬建空 window）
+    UIWindowScene *scene = [self activeScene];
+    if (@available(iOS 13.0, *)) {
+        // 没有 scene 就别硬建窗口：initWithFrame: 出来的窗口不在任何场景里，不会显示，
+        // 还会被 self.window 幂等逻辑挡住后续重试。直接返回，等下一轮通知/重试。
+        if (!scene) return;
+    }
     CGRect bounds = key.bounds;
+    if (bounds.size.width <= 0 && scene) bounds = scene.coordinateSpace.bounds;
     if (bounds.size.width <= 0) bounds = [UIScreen mainScreen].bounds;
 
-    QMVOverlayWindow *win = [[QMVOverlayWindow alloc] initWithFrame:bounds];
+    QMVOverlayWindow *win = nil;
+    if (@available(iOS 13.0, *)) {
+        if (scene) {
+            win = [[QMVOverlayWindow alloc] initWithWindowScene:scene];
+            win.frame = bounds;
+        }
+    }
+    if (!win) win = [[QMVOverlayWindow alloc] initWithFrame:bounds];
     win.windowLevel = UIWindowLevelAlert + 10;
     win.backgroundColor = [UIColor clearColor];
     QMVOverlayVC *vc = [[QMVOverlayVC alloc] init];
     win.rootViewController = vc;
 
     // 关键：不 makeKeyAndVisible、不抢 keyWindow（Flutter/SceneDelegate 下会立刻失去显示）。
-    // 与已验证的 QMDeclutter 悬浮球一致：设 rootVC + win.hidden=NO 即可显示。
+    // 绑定 scene + 设 rootVC + win.hidden=NO 即可显示。
     UIView *root = vc.view;  // 触发 loadView 建立 passthrough 根视图
     win.hidden = NO;
     self.window = win;

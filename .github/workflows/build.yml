@@ -77,6 +77,6 @@ jobs:
           git push -f origin "$TAG" >/dev/null 2>&1 || true
           gh release create "$TAG" QMVersionSpoof.dylib \
             --title "QMVersionSpoof 可配置版本号（dylib 注入）" \
-            --notes "v1.0：hook NSBundle 的 CFBundleShortVersionString/CFBundleVersion，让 package_info_plus 把配置版本号上报给服务器。默认关闭不干预；悬浮球 V 面板填版本号/构建号、开启用、保存后重启 App 生效。仅交付 dylib。" \
+            --notes "v1.2：修复简洁版(SceneDelegate)下悬浮球不显示——悬浮窗改为 initWithWindowScene: 绑定场景，并加密重试到 15 秒。hook NSBundle 的 CFBundleShortVersionString/CFBundleVersion，让 package_info_plus 把配置版本号上报给服务器。默认关闭不干预；悬浮球 V 面板填版本号/构建号、开启用、保存后重启 App 生效。仅交付 dylib。" \
             --target "$GITHUB_SHA"
           echo "DYLIB 直链： https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/QMVersionSpoof.dylib"
