@@ -889,11 +889,33 @@ static BOOL QMForwardSettingsTap(void) {
 // 让官方 UIButton 的 action 从 event 里读到正确的 x。绝不走 QMInvokeControl。
 static BOOL QMTapPlaylistTab(UIView *anchor, NSString *keyword) {
     if (!anchor || !anchor.window) return NO;
-    CGPoint p = CGPointZero;
-    BOOL got = [anchor isKindOfClass:[UILabel class]] &&
-               QMLabelPointForKeyword((UILabel *)anchor, keyword, &p);
-    if (got && QMTapAtWindowPoint(p)) return YES;
-    if (QMTapOfficialView(anchor, NULL)) return YES;
+    UIWindow *win = anchor.window;
+    CGRect af = [anchor convertRect:anchor.bounds toView:win];
+
+    // 官方"自建歌单 / 收藏歌单"是同一整行 tab（诊断 0,595 430x35），两个入口
+    // 靠触点落在左半 / 右半区分。两个 label 文字都在左侧（x=20 / x=122），
+    // 若按文字位置取点，"收藏"也会落在左半 → 永远切到自建。改按整行宽度取
+    // 左右半区落点：自建 = 1/4 处，收藏 = 3/4 处。
+    UIView *row = nil;
+    for (UIView *cur = anchor; cur; cur = cur.superview) {
+        CGRect f = [cur convertRect:cur.bounds toView:win];
+        if (f.size.width >= win.bounds.size.width * 0.7 &&
+            f.origin.y <= af.origin.y + 2 &&
+            CGRectGetMaxY(f) >= CGRectGetMaxY(af) - 2) { row = cur; break; }
+    }
+    BOOL isFav = [keyword rangeOfString:@"收藏"].location != NSNotFound;
+    if (row) {
+        CGRect rf = [row convertRect:row.bounds toView:win];
+        CGFloat px = isFav ? CGRectGetMidX(rf) + rf.size.width * 0.22
+                           : CGRectGetMidX(rf) - rf.size.width * 0.22;
+        CGPoint p = CGPointMake(px, af.origin.y + af.size.height / 2.0);
+        if (QMTapAtWindowPoint(p)) return YES;
+    }
+    // 兜底：label 精确点 → 控件自身 action → 关键词
+    CGPoint lp = CGPointZero;
+    if ([anchor isKindOfClass:[UILabel class]] &&
+        QMLabelPointForKeyword((UILabel *)anchor, keyword, &lp) && QMTapAtWindowPoint(lp)) return YES;
+    if (QMInvokeControl(anchor) > 0) return YES;
     return QMForwardTapToKeywords(@[keyword]);
 }
 
@@ -1004,20 +1026,21 @@ static BOOL QMTapPlaylistTab(UIView *anchor, NSString *keyword) {
     CGFloat pad = 22;
     CGFloat y = 40;
 
-    // 顶部不放英文大标题（用户不需要），只留右上角设置入口，保持干净留白
+    // 顶部不放英文大标题；设置齿轮下移到与用户外框上沿接近的位置（参考简洁版）
     UIButton *setting = [UIButton buttonWithType:UIButtonTypeSystem];
-    setting.frame = CGRectMake(W - pad - 34, y + 4, 32, 32);
+    setting.frame = CGRectMake(W - pad - 32, y + 30, 30, 30);
     [setting setImage:[UIImage systemImageNamed:@"gearshape"] forState:UIControlStateNormal];
-    setting.tintColor = [UIColor colorWithWhite:0.45 alpha:1];
+    setting.tintColor = [UIColor colorWithWhite:0.5 alpha:1];
     [setting addTarget:self action:@selector(settingTapped) forControlEvents:UIControlEventTouchUpInside];
     [_scroll addSubview:setting];
-    y += 58;
+    y += 62;
 
-    // 用户信息卡
-    UIView *user = [[UIView alloc] initWithFrame:CGRectMake(pad, y, W - pad * 2, 92)];
-    user.backgroundColor = [UIColor whiteColor];
-    user.layer.cornerRadius = 20;
-    [_scroll addSubview:user];
+    // 用户外框：头像区 + 会员中心包在同一个白色圆角框里，会员是内嵌浅黄条
+    CGFloat boxW = W - pad * 2;
+    UIView *profileBox = [[UIView alloc] initWithFrame:CGRectMake(pad, y, boxW, 172)];
+    profileBox.backgroundColor = [UIColor whiteColor];
+    profileBox.layer.cornerRadius = 20;
+    [_scroll addSubview:profileBox];
 
     UIImageView *avatar = [[UIImageView alloc] initWithFrame:CGRectMake(16, 16, 60, 60)];
     avatar.contentMode = UIViewContentModeScaleAspectFill;
@@ -1025,43 +1048,42 @@ static BOOL QMTapPlaylistTab(UIView *anchor, NSString *keyword) {
     avatar.clipsToBounds = YES;
     avatar.image = d.avatar ?: [UIImage systemImageNamed:@"person.circle.fill"];
     avatar.tintColor = [UIColor colorWithWhite:0.75 alpha:1];
-    [user addSubview:avatar];
+    [profileBox addSubview:avatar];
 
-    UILabel *nick = [[UILabel alloc] initWithFrame:CGRectMake(90, 24, W - pad * 2 - 106, 26)];
+    UILabel *nick = [[UILabel alloc] initWithFrame:CGRectMake(90, 22, boxW - 106, 26)];
     nick.text = d.nickname.length ? d.nickname : @"我的音乐";
     nick.font = [UIFont systemFontOfSize:21 weight:UIFontWeightSemibold];
     nick.textColor = [UIColor colorWithWhite:0.12 alpha:1];
-    [user addSubview:nick];
+    [profileBox addSubview:nick];
 
     if (d.vipText.length) {
-        UILabel *vip = [[UILabel alloc] initWithFrame:CGRectMake(90, 56, W - pad * 2 - 106, 18)];
+        UILabel *vip = [[UILabel alloc] initWithFrame:CGRectMake(90, 54, boxW - 106, 18)];
         vip.text = d.vipText;
         vip.font = [UIFont systemFontOfSize:12 weight:UIFontWeightBold];
         vip.textColor = [UIColor colorWithRed:0.65 green:0.45 blue:0.12 alpha:1];
-        [user addSubview:vip];
+        [profileBox addSubview:vip];
     }
-    y += 92 + 18;
 
-    // 会员中心
-    UIView *member = [[UIView alloc] initWithFrame:CGRectMake(pad, y, W - pad * 2, 72)];
+    // 会员中心：内嵌浅黄条（属于同一个外框）
+    UIView *member = [[UIView alloc] initWithFrame:CGRectMake(14, 88, boxW - 28, 68)];
     member.backgroundColor = [UIColor colorWithRed:1 green:0.965 blue:0.85 alpha:1];
-    member.layer.cornerRadius = 18;
-    [_scroll addSubview:member];
+    member.layer.cornerRadius = 14;
+    [profileBox addSubview:member];
 
-    UIImageView *star = [[UIImageView alloc] initWithFrame:CGRectMake(20, 24, 28, 28)];
+    UIImageView *star = [[UIImageView alloc] initWithFrame:CGRectMake(18, 20, 26, 26)];
     star.image = [UIImage systemImageNamed:@"sparkles"];
     star.tintColor = [UIColor colorWithRed:0.75 green:0.6 blue:0.2 alpha:1];
     [member addSubview:star];
 
-    UILabel *mt = [[UILabel alloc] initWithFrame:CGRectMake(60, 16, 240, 24)];
+    UILabel *mt = [[UILabel alloc] initWithFrame:CGRectMake(54, 13, 240, 24)];
     mt.text = @"会员中心";
-    mt.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    mt.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
     mt.textColor = [UIColor colorWithRed:0.5 green:0.38 blue:0.13 alpha:1];
     [member addSubview:mt];
 
-    UILabel *ms = [[UILabel alloc] initWithFrame:CGRectMake(60, 41, 260, 18)];
+    UILabel *ms = [[UILabel alloc] initWithFrame:CGRectMake(54, 37, 260, 17)];
     ms.text = @"会员畅享千万好歌";
-    ms.font = [UIFont systemFontOfSize:12];
+    ms.font = [UIFont systemFontOfSize:11];
     ms.textColor = [UIColor colorWithRed:0.62 green:0.52 blue:0.28 alpha:1];
     [member addSubview:ms];
 
@@ -1070,7 +1092,7 @@ static BOOL QMTapPlaylistTab(UIView *anchor, NSString *keyword) {
     memberHit.tag = 4;
     [memberHit addTarget:self action:@selector(cardTapped:) forControlEvents:UIControlEventTouchUpInside];
     [member addSubview:memberHit];
-    y += 72 + 24;
+    y += 172 + 20;
 
     // 三卡片
     CGFloat gap = 14;

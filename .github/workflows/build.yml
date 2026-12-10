@@ -77,6 +77,6 @@ jobs:
           git push -f origin "$TAG" >/dev/null 2>&1 || true
           gh release create "$TAG" QMDeclutter.dylib \
             --title "QMDeclutter QQ音乐界面净化（dylib 注入）" \
-            --notes "v1.8：布局向简洁版看齐但去掉英文 Mine 大标题（用户未要求），顶部只留右上角设置入口；用户卡/会员卡加高、头像与字号放大、三卡片封面铺满、间距与自建收藏歌单字号放大一档。保留 v1.6 修复：自建/收藏歌单带精确横坐标真实触摸切 tab；设置先触发自身 action/手势防连跳；喜欢入口强制红渐变心形语义图标。仅交付 dylib。" \
+            --notes "v1.9：1) 头像区与会员中心合并为同一个白色圆角外框，会员为内嵌浅黄条，对齐简洁版；2) 去掉英文 Mine 大标题，右上角设置齿轮下移；3) 修复自建/收藏歌单切 tab——官方整行 tab 靠触点左右半区区分，旧版按 label 文字取点两个都落左半，改按整行宽度取 1/4、3/4 落点。仅交付 dylib。" \
             --target "$GITHUB_SHA"
           echo "DYLIB 直链： https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/QMDeclutter.dylib"
