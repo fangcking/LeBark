@@ -241,40 +241,50 @@ static QMShellData *QMExtractData(UIView *root) {
 
 #pragma mark - 点击转发：把事件送回官方对应控件
 
-static void QMInvokeControl(UIView *v) {
-    if (!v) return;
-    // 1) UIControl：用公开 API 触发
+static id QMTryValue(id obj, NSString *key) {
+    @try { return [obj valueForKey:key]; } @catch (__unused NSException *e) { return nil; }
+}
+
+// 触发一个 view 上所有可点击动作：UIControl + 手势。
+// UIGestureRecognizer 的 target 存在私有 _targets 数组里（公开 target 属性通常为 nil），
+// 用连点器项目验证过的写法：KVC 取 _targets -> _target/_action -> sendAction:to:from:。
+// 全程 @try 保护，设手势 state 前后还原，避免破坏官方状态机。
+static NSUInteger QMInvokeViewActions(UIView *v) {
+    NSUInteger fired = 0;
     if ([v isKindOfClass:[UIControl class]]) {
         UIControl *c = (UIControl *)v;
         if (c.enabled) {
-            @try { [c sendActionsForControlEvents:UIControlEventTouchUpInside]; } @catch (__unused NSException *e) {}
+            @try { [c sendActionsForControlEvents:UIControlEventTouchUpInside]; fired++; }
+            @catch (__unused NSException *e) {}
         }
-        return;
     }
-    // 2) 手势识别器：不碰私有 _targets（iOS 私有结构会崩）。
-    //    只用公开属性 + NSInvocation 探测签名，安全调用。
     for (UIGestureRecognizer *g in v.gestureRecognizers) {
-        @try {
-            id target = [g valueForKey:@"target"];
-            NSString *selName = [g valueForKey:@"action"];
-            if (!target || !selName) continue;
-            SEL sel = NSSelectorFromString(selName);
-            if (![target respondsToSelector:sel]) continue;
-            NSMethodSignature *sig = [target methodSignatureForSelector:sel];
-            if (!sig || sig.numberOfArguments > 3) continue;
-            NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
-            inv.selector = sel;
-            if (sig.numberOfArguments == 3) {
-                id arg = g;
-                [inv setArgument:&arg atIndex:2];
-            }
-            [inv invoke];
-            return;
-        } @catch (__unused NSException *e) { /* 签名不符就跳过，绝不崩 */ }
+        id entries = QMTryValue(g, @"_targets");
+        if (![entries isKindOfClass:[NSArray class]] || ![(NSArray *)entries count]) continue;
+        NSInteger prev = g.state;
+        @try { [g setValue:@(UIGestureRecognizerStateRecognized) forKey:@"state"]; } @catch (__unused NSException *e) {}
+        for (id entry in (NSArray *)entries) {
+            id target = QMTryValue(entry, @"_target") ?: QMTryValue(entry, @"target");
+            id action = QMTryValue(entry, @"_action") ?: QMTryValue(entry, @"action");
+            NSString *name = nil;
+            if ([action isKindOfClass:[NSString class]]) name = action;
+            else if ([action isKindOfClass:[NSValue class]]) name = NSStringFromSelector([(NSValue *)action pointerValue]);
+            if (!target || !name.length) continue;
+            SEL sel = NSSelectorFromString(name);
+            if ([[UIApplication sharedApplication] sendAction:sel to:target from:g forEvent:nil]) fired++;
+        }
+        @try { [g setValue:@(prev) forKey:@"state"]; } @catch (__unused NSException *e) {}
     }
-    // 3) 只向父视图再找一层，避免深层递归
-    if (v.superview && v.superview != v && ![v.superview isKindOfClass:[UIWindow class]]) {
-        QMInvokeControl(v.superview);
+    return fired;
+}
+
+static void QMInvokeControl(UIView *v) {
+    if (!v) return;
+    // 从 view 自身向上找最近的可点击对象并触发；一旦触发成功就停。
+    UIView *cur = v;
+    for (int i = 0; i < 8 && cur; i++) {
+        if (QMInvokeViewActions(cur) > 0) return;
+        cur = cur.superview;
     }
 }
 
@@ -289,18 +299,39 @@ static void QMForwardTapToText(NSString *keyword) {
 
     for (UILabel *l in labels) {
         if ([l.text rangeOfString:keyword].location == NSNotFound) continue;
-        UIView *v = l;
-        for (int i = 0; i < 5 && v; i++) {
-            if ([v isKindOfClass:[UIControl class]] || v.gestureRecognizers.count) {
-                QMInvokeControl(v);
-                return;
-            }
-            v = v.superview;
-        }
-        // 没找到控件，直接找同级可点击父视图
-        if (l.superview) QMInvokeControl(l.superview);
+        QMInvokeControl(l);
         return;
     }
+}
+
+// 按屏幕坐标点击官方页面上的控件（设置齿轮触发右上角三条杠菜单）
+static void QMForwardTapAtPoint(CGPoint screenPoint) {
+    UIViewController *vc = [QMShell hostViewController];
+    if (!vc) return;
+    UIWindow *win = vc.view.window;
+    if (!win) return;
+    CGPoint p = [win convertPoint:screenPoint fromView:nil];
+    UIView *hit = [win hitTest:p withEvent:nil];
+    // 若命中自绘层，往官方层再找：遍历所有 view 找该点附近最合适的官方控件
+    if (!hit || [NSStringFromClass([hit class]) rangeOfString:@"QMShellView"].location != NSNotFound) {
+        NSMutableArray<UIView *> *all = [NSMutableArray array];
+        NSMutableArray<UILabel *> *labels = [NSMutableArray array];
+        NSMutableArray<UIImageView *> *images = [NSMutableArray array];
+        QMCollectViews(vc.view, labels, images, all, 0);
+        UIView *best = nil;
+        CGFloat bestD = CGFLOAT_MAX;
+        for (UIView *v in all) {
+            CGRect f = QMFrameIn(v, vc.view);
+            if (!CGRectContainsPoint(f, screenPoint)) continue;
+            CGFloat cx = CGRectGetMidX(f), cy = CGRectGetMidY(f);
+            CGFloat d = hypot(cx - screenPoint.x, cy - screenPoint.y);
+            if (d < bestD && (v.gestureRecognizers.count || [v isKindOfClass:[UIControl class]])) {
+                bestD = d; best = v;
+            }
+        }
+        hit = best;
+    }
+    QMInvokeControl(hit);
 }
 
 #pragma mark - 自绘视图
@@ -504,19 +535,23 @@ static void QMForwardTapToText(NSString *keyword) {
 
 - (void)cardTapped:(UIButton *)sender {
     switch (sender.tag) {
-        case 1: QMForwardTapToText(@"喜欢"); break;
-        case 2: QMForwardTapToText(@"最近"); break;
+        case 1:  // 喜欢：官方常在图标上无文字，按文字找不到就点 tile 区第一列坐标
+            QMForwardTapToText(@"喜欢");
+            QMForwardTapAtPoint(CGPointMake(70, 205));
+            break;
+        case 2: QMForwardTapToText(@"最近播放"); break;
         case 3: QMForwardTapToText(@"已购"); break;
         case 4: QMForwardTapToText(@"会员中心"); break;
-        case 5: QMForwardTapToText(@"新建歌单"); break;
+        case 5: QMForwardTapToText(@"新建/导入歌单"); break;
         default: break;
     }
 }
 
 - (void)settingTapped {
-    // 官方设置是图标不是文字，转发抓不到。改为收起自绘层露出官方页面，
-    // 用户可直接点官方设置/搜索/数字专辑；点悬浮球「重新检测」恢复简洁版。
-    [QMShell toggleShell];
+    // 点齿轮 = 点官方右上角三条杠，打开菜单，不收起自绘层、不跳回原界面。
+    // 右上角图标坐标（诊断：QMV21TintedAnimatedImageView 380,70 30x30 三条杠/装扮）。
+    CGFloat sw = self.bounds.size.width;
+    QMForwardTapAtPoint(CGPointMake(sw - 32, 82));
 }
 
 @end
@@ -544,6 +579,21 @@ static void QMAttachShell(UIViewController *vc) {
     [vc.view bringSubviewToFront:QMShellOverlay];
     [QMShellOverlay applyData:data];
     QMShellHostVC = vc;
+
+    // 头像 / 封面是异步网络图片，viewDidAppear 那一刻可能还没加载完 → 灰占位。
+    // 延迟重取两次（0.6s / 1.8s），等图片到位后刷新自绘层。
+    __weak UIViewController *weakVC = vc;
+    __weak QMShellView *weakOverlay = QMShellOverlay;
+    for (NSInteger i = 1; i <= 2; i++) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(i == 1 ? 0.6 : 1.8) * NSEC_PER_SEC),
+                       dispatch_get_main_queue(), ^{
+            UIViewController *strongVC = weakVC;
+            QMShellView *ov = weakOverlay;
+            if (!strongVC || !ov || ov.superview != strongVC.view) return;
+            QMShellData *d2 = QMExtractData(strongVC.view);
+            [ov applyData:d2];
+        });
+    }
 }
 
 static void QMMyViewDidAppearHook(id self, SEL _cmd, BOOL animated) {
