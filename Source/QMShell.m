@@ -1290,6 +1290,38 @@ static void QMMyViewDidAppearHook(id self, SEL _cmd, BOOL animated) {
             NSStringFromClass([l class]), f.origin.x, f.origin.y, l.font.pointSize, l.text];
         if (++shown >= 50) break;
     }
+
+    // 可点击控件清单：类名 / frame / 内部文字 / action 名。
+    // 这是"类名锚定"的关键依据——每个入口对应唯一控件类，官方改版也稳定。
+    [s appendFormat:@"\n【可点击控件清单 · 类名|屏幕frame|文字|手势action】\n"];
+    shown = 0;
+    for (UIView *v in all) {
+        CGRect f = QMFrameIn(v, vc.view);
+        if (f.origin.y > 560 || f.size.width < 20 || f.size.height < 20) continue;
+        BOOL act = [v isKindOfClass:[UIControl class]] || v.gestureRecognizers.count > 0;
+        if (!act) continue;
+        NSMutableArray<NSString *> *acts = [NSMutableArray array];
+        for (UIGestureRecognizer *g in v.gestureRecognizers) {
+            for (id e in QMGestureEntries(g)) {
+                NSString *n = QMEntrySelectorName(e);
+                if (n.length) [acts addObject:n];
+            }
+        }
+        // 收集控件子树里的文字
+        NSMutableArray<UILabel *> *subL = [NSMutableArray array];
+        NSMutableArray<UIImageView *> *subI = [NSMutableArray array];
+        QMSubtree(v, subL, subI);
+        NSMutableArray<NSString *> *txts = [NSMutableArray array];
+        for (UILabel *sl in subL) if (sl.text.length) [txts addObject:sl.text];
+        NSString *tx = [txts componentsJoinedByString:@"/"];
+        NSString *ac = [acts componentsJoinedByString:@","];
+        if (tx.length > 40) tx = [tx substringToIndex:40];
+        if (ac.length > 60) ac = [ac substringToIndex:60];
+        [s appendFormat:@"  %@%@ | %.0f,%.0f %.0fx%.0f | %@ | %@\n",
+            NSStringFromClass([v class]), ([v isKindOfClass:[UIControl class]] ? @"(UIControl)" : @""),
+            f.origin.x, f.origin.y, f.size.width, f.size.height, tx, ac];
+        if (++shown >= 60) break;
+    }
     return s;
 }
 
