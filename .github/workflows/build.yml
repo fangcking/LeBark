@@ -77,6 +77,6 @@ jobs:
           git push -f origin "$TAG" >/dev/null 2>&1 || true
           gh release create "$TAG" QMDeclutter.dylib \
             --title "QMDeclutter QQ音乐界面净化（dylib 注入）" \
-            --notes "v1.1 锚定直连：参考 GaodeClean 等成熟方案，稳定性大头不在绘制而在操作层。改动：①页面加载时一次性把喜欢/最近/已购/会员/设置/新建/自建/收藏八个入口锚定到官方 view 对象，点击直接对锚点发真实触摸，零点击时搜索；②设置按钮删除硬编码坐标兜底(W-35,85)，用可访问性标签+类名排除装扮图标，根治误跳装扮中心；③修 hook 污染继承链隐患(class_addMethod 判断)，目标类不存在静默跳过；④诊断报告新增入口锚点命中清单。外观自绘不变。仅交付 dylib。" \
+            --notes "v1.2 修复锚定失效：①设置锚点去掉 UIControl/手势限制（三条杠图标由自定义 touches 处理，不满足旧条件导致锚不到→无反应），改为取右上角排除装扮后最右图标的坐标；②收藏歌单等文字锚定改为直接用文字 label 坐标，不再上溯容器（避免坐标偏向相邻入口）；③关键词点击支持在同一 label 内按子串位置精确定位（自建/收藏同行）；④诊断显示每个锚点坐标实际命中的官方控件类名。仅交付 dylib。" \
             --target "$GITHUB_SHA"
           echo "DYLIB 直链： https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/QMDeclutter.dylib"

@@ -184,7 +184,7 @@ static const CGFloat kEdgeMargin = 8;
     panel.hidden = YES;
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14, 10, kPanelWidth - 28, 20)];
-    title.text = @"QQ音乐界面净化 · v1.1 锚定直连";
+    title.text = @"QQ音乐界面净化 · v1.2 修复锚定";
     title.textColor = [UIColor whiteColor];
     title.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
     [panel addSubview:title];

@@ -223,8 +223,9 @@ static UIView *QMAnchorViewByText(UIView *root, NSArray<NSString *> *keywords, C
                 BOOL hit = pass == 0 ? [l.text isEqualToString:k]
                                      : ([l.text rangeOfString:k].location != NSNotFound);
                 if (!hit) continue;
-                UIView *click = QMClickableAncestor(l);
-                return click ?: l;
+                // 直接返回文字 label 本身：真实触摸靠 hitTest 找响应者，
+                // 上溯到容器反而会把坐标偏向容器中心（落到相邻入口）。
+                return l;
             }
         }
     }
@@ -245,12 +246,15 @@ static void QMAnchorEntrances(QMShellData *data, UIView *root) {
     CGFloat W = root.bounds.size.width;
     UIView *settingBest = nil;
     CGFloat settingScore = -CGFLOAT_MAX;
+    // 重要：不要求 actionable（UIControl/手势）。QQ音乐右上角图标的点击常由
+    // 父容器或自定义 touchesEnded: 处理，图标本身既不 UIControl 也无手势。
+    // QMTapOfficialView 靠 hitTest 找真正响应者，锚点只需提供图标的中心坐标。
     for (UIView *v in sAll) {
         CGRect f = QMFrameIn(v, root);
-        if (f.origin.y > 130 || f.size.width < 16 || f.size.width > 50) continue;
-        if (CGRectGetMidX(f) < W - 75) continue;              // 右上角菜单区
-        BOOL actionable = [v isKindOfClass:[UIControl class]] || v.gestureRecognizers.count > 0;
-        if (!actionable) continue;
+        if (f.origin.y < 45 || f.origin.y > 130) continue;
+        if (f.size.width < 14 || f.size.width > 50 || f.size.height < 14 || f.size.height > 50) continue;
+        if (CGRectGetMidX(f) < W - 80) continue;              // 右上角菜单区
+        if (v.hidden || v.alpha < 0.05) continue;
         NSString *cls = NSStringFromClass([v class]) ?: @"";
         NSString *label = v.accessibilityLabel ?: @"";
         NSString *sig = [NSString stringWithFormat:@"%@ %@", cls, label];
@@ -260,7 +264,9 @@ static void QMAnchorEntrances(QMShellData *data, UIView *root) {
             [lower rangeOfString:@"dress"].location != NSNotFound ||
             [lower rangeOfString:@"skin"].location != NSNotFound ||
             [lower rangeOfString:@"theme"].location != NSNotFound) continue;
-        CGFloat score = CGRectGetMidX(f);                      // 越靠右越像菜单
+        // 三条杠是右上角最右的图标（诊断：QMV21TintedAnimatedImageView）。
+        // 越靠右得分越高；类名/语义命中再加权。
+        CGFloat score = CGRectGetMidX(f);
         if ([lower rangeOfString:@"menu"].location != NSNotFound ||
             [lower rangeOfString:@"more"].location != NSNotFound ||
             [lower rangeOfString:@"setting"].location != NSNotFound ||
@@ -628,47 +634,85 @@ static UIView *QMFindShellOverlay(UIViewController *vc) {
 
 // 把一个官方目标 view 的中心点换算到它在 window 上的真实落点。
 // 用 view 自身中心而非固定坐标，既精确又不会点到相邻卡片。
-static BOOL QMTapOfficialView(UIView *target, NSInteger *outIdentifier) {
+// 在 window 上的某个精确坐标发一次真实触摸（核心）。
+// 让官方页自己 hitTest 决定响应者——这是"走官方响应链"的关键，
+// 命中后发 began -> ended（同一坐标满足 tap 判定），UIKit 驱动
+// UIControl / 手势 / cell 代理 / 自定义 touchesEnded，返回栈与官方一致。
+static BOOL QMTapAtWindowPoint(CGPoint center) {
     UIViewController *vc = [QMShell hostViewController];
-    if (!target || !vc || !vc.view) return NO;
-    UIWindow *win = target.window ?: vc.view.window;
-    if (!win) return NO;
-
-    CGPoint center = [target convertPoint:CGPointMake(target.bounds.size.width / 2,
-                                                      target.bounds.size.height / 2)
-                                   toView:win];
-    // 点必须落在窗口内
-    if (!CGRectContainsPoint(win.bounds, center)) return NO;
+    if (!vc || !vc.view) return NO;
+    UIWindow *win = vc.view.window;
+    if (!win || !CGRectContainsPoint(win.bounds, center)) return NO;
 
     UIView *overlay = QMFindShellOverlay(vc);
     BOOL prev = overlay.userInteractionEnabled;
     overlay.userInteractionEnabled = NO;
 
-    // 让官方页自己决定命中谁——这是"走官方响应链"的关键。
-    // 命中后发真实 began -> ended（同一坐标，满足 tap 判定），UIKit 驱动
-    // UIControl / 手势 / cell 代理，返回栈与官方一致，不会多跳。
     UIView *hit = [win hitTest:center withEvent:nil];
     BOOL ok = NO;
     BOOL hitIsShell = [NSStringFromClass([hit class]) rangeOfString:@"QMShellView"].location != NSNotFound;
     if (hit && hit != overlay && !hitIsShell) {
         QMTEInstallHooks();
-        NSInteger ident = 900000 + (arc4random_uniform(100000));
         UITouch *touch = QMTECreateTouch(win, hit, center);
         if (touch) {
             QMTETouchSetTapFlag(touch, YES);
             UIEvent *down = QMTECreateEvent(touch);
             [win sendEvent:down];
-            // ended 用同一坐标，保持 tap 标志
             QMTETouchSetPhase(touch, UITouchPhaseEnded);
             QMTETouchSetLocation(touch, center);
             UIEvent *up = QMTECreateEvent(touch);
             [win sendEvent:up];
             ok = YES;
-            if (outIdentifier) *outIdentifier = ident;
         }
     }
     overlay.userInteractionEnabled = prev;
     return ok;
+}
+
+static BOOL QMTapOfficialView(UIView *target, NSInteger *outIdentifier) {
+    if (!target || !target.window) return NO;
+    UIWindow *win = target.window;
+    CGPoint center = [target convertPoint:CGPointMake(target.bounds.size.width / 2,
+                                                      target.bounds.size.height / 2)
+                                   toView:win];
+    BOOL ok = QMTapAtWindowPoint(center);
+    if (ok && outIdentifier) *outIdentifier = 900000 + (arc4random_uniform(100000));
+    return ok;
+}
+
+// 在同一个 label 里定位某个关键词的横向中心（"自建歌单 0 收藏歌单 0" 这类
+// 一行多入口时，用整 label 中心会点到中间偏左，必须按子串位置精确取点）。
+// 返回 NO 表示无法定位（关键词不在该 label 内）。
+static BOOL QMLabelPointForKeyword(UILabel *l, NSString *keyword, CGPoint *outPoint) {
+    NSString *text = l.text ?: @"";
+    NSRange r = [text rangeOfString:keyword];
+    if (r.location == NSNotFound) return NO;
+    if (!l.window) return NO;
+    // 用 NSString 的绘制尺寸估算子串横坐标（QQ音乐入口都是单行、左对齐）
+    UIFont *font = l.font ?: [UIFont systemFontOfSize:14];
+    NSString *before = [text substringToIndex:r.location];
+    NSString *kw = [text substringWithRange:r];
+    NSDictionary *attrs = @{NSFontAttributeName: font};
+    CGFloat beforeW = [before boundingRectWithSize:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)
+                                           options:NSStringDrawingUsesLineFragmentOrigin
+                                           attributes:attrs context:nil].size.width;
+    CGFloat kwW = [kw boundingRectWithSize:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)
+                                   options:NSStringDrawingUsesLineFragmentOrigin
+                                   attributes:attrs context:nil].size.width;
+    CGFloat x = beforeW + kwW / 2.0;
+    // 居中对齐时补上左侧偏移
+    CGFloat fullW = [text boundingRectWithSize:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)
+                                       options:NSStringDrawingUsesLineFragmentOrigin
+                                       attributes:attrs context:nil].size.width;
+    if (l.textAlignment == NSTextAlignmentCenter && fullW < l.bounds.size.width) {
+        x += (l.bounds.size.width - fullW) / 2.0;
+    } else if (l.textAlignment == NSTextAlignmentRight && fullW < l.bounds.size.width) {
+        x += (l.bounds.size.width - fullW);
+    }
+    CGPoint local = CGPointMake(MIN(MAX(x, 2), l.bounds.size.width - 2),
+                                l.bounds.size.height / 2.0);
+    *outPoint = [l convertPoint:local toView:l.window];
+    return YES;
 }
 
 // 按候选关键字依次找官方 label（先精确、再包含），触发其所在控件。
@@ -687,10 +731,13 @@ static BOOL QMForwardTapToKeywords(NSArray<NSString *> *keywords) {
             for (UILabel *l in labels) {
                 BOOL match = pass == 0 ? [l.text isEqualToString:keyword]
                                        : ([l.text rangeOfString:keyword].location != NSNotFound);
-                if (match) {
-                    if (QMTapOfficialView(l, NULL)) return YES;
-                    if (QMInvokeControl(l) > 0) return YES;
-                }
+                if (!match) continue;
+                // 先用关键词在 label 内的精确横坐标（"收藏歌单"可能和"自建歌单"
+                // 在同一行同一个 label，整 label 中心会点到隔壁）。
+                CGPoint p;
+                if (QMLabelPointForKeyword(l, keyword, &p) && QMTapAtWindowPoint(p)) return YES;
+                if (QMTapOfficialView(l, NULL)) return YES;
+                if (QMInvokeControl(l) > 0) return YES;
             }
         }
     }
@@ -1173,8 +1220,17 @@ static void QMMyViewDidAppearHook(id self, SEL _cmd, BOOL animated) {
         UIView *a = [av isKindOfClass:[UIView class]] ? (UIView *)av : nil;
         if (a) {
             CGRect af = QMFrameIn(a, vc.view);
-            [s appendFormat:@"  ✓ %@ → %@ | %.0f,%.0f %.0fx%.0f\n", anchorNames[i], NSStringFromClass([a class]),
-                af.origin.x, af.origin.y, af.size.width, af.size.height];
+            // 同时显示该坐标 hitTest 命中的官方控件，一眼定位"点到了谁"。
+            UIView *ov = QMFindShellOverlay(vc);
+            BOOL prev = ov.userInteractionEnabled;
+            ov.userInteractionEnabled = NO;
+            CGPoint ac = [a convertPoint:CGPointMake(a.bounds.size.width / 2, a.bounds.size.height / 2)
+                                  toView:vc.view.window];
+            UIView *hit = [vc.view.window hitTest:ac withEvent:nil];
+            ov.userInteractionEnabled = prev;
+            [s appendFormat:@"  ✓ %@ → %@ | %.0f,%.0f | 命中:%@\n", anchorNames[i],
+                NSStringFromClass([a class]), af.origin.x, af.origin.y,
+                hit ? NSStringFromClass([hit class]) : @"(nil)"];
         } else {
             [s appendFormat:@"  ✗ %@ → 未锚定\n", anchorNames[i]];
         }
