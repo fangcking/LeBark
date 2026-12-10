@@ -59,6 +59,48 @@ static void QMSubtree(UIView *root,
     QMCollectViews(root, labels, images, all, 0);
 }
 
+#pragma mark - 数据提取辅助
+
+// 取 ImageView 真正显示出来的图：UIView 自带 / YYAnimatedImageView 的 layer.contents / currentFrame
+static UIImage *QMVisibleImage(UIImageView *iv) {
+    if (!iv) return nil;
+    if (iv.image) return iv.image;
+    id contents = iv.layer.contents;
+    if ([contents isKindOfClass:[UIImage class]]) return (UIImage *)contents;
+    if (contents) {
+        CGImageRef cg = (__bridge CGImageRef)contents;
+        if (cg && CFGetTypeID(cg) == CGImageGetTypeID()) return [UIImage imageWithCGImage:cg];
+    }
+    UIImage *frame = nil;
+    @try { frame = [iv valueForKey:@"currentFrame"]; } @catch (__unused NSException *e) {}
+    if ([frame isKindOfClass:[UIImage class]]) return frame;
+    return nil;
+}
+
+// template 图（箭头 / 图标）不能当头像或封面
+static BOOL QMTemplateImage(UIImageView *iv) {
+    UIImage *img = QMVisibleImage(iv);
+    return img && img.renderingMode == UIImageRenderingModeAlwaysTemplate;
+}
+
+static CGRect QMFrameIn(UIView *v, UIView *root) {
+    return [v convertRect:v.bounds toView:root];
+}
+
+// 昵称候选：排除所有已知的运营/入口文案
+static BOOL QMIsNickname(NSString *t) {
+    if (t.length < 1 || t.length > 20) return NO;
+    NSArray *ban = @[@"VIP", @"绿钻", @"会员", @"领现金", @"勋章", @"自定义", @"布局",
+                     @"设置", @"消息", @"金币", @"任务", @"装扮", @"登录", @"注册",
+                     @"立即", @"开通", @"续费", @"福利", @"活动", @"下载", @"更多",
+                     @"推荐", @"广场", @"直播", @"商城", @"听书", @"K歌", @"游戏",
+                     @"歌单", @"收藏", @"已购", @"喜欢", @"最近", @"音乐馆"];
+    for (NSString *b in ban) {
+        if ([t rangeOfString:b].location != NSNotFound) return NO;
+    }
+    return YES;
+}
+
 #pragma mark - 数据提取
 
 static QMShellData *QMExtractData(UIView *root) {
@@ -74,32 +116,27 @@ static QMShellData *QMExtractData(UIView *root) {
     for (UILabel *l in labels) [texts addObject:l.text];
     data.allTexts = texts;
 
-    // 用户卡：SNCUserInfoCardViewV21 / UserInfoCard
-    UIView *card = QMFindFirst(all, @"UserInfoCard");
-    NSMutableArray<UILabel *> *cardLabels = [NSMutableArray array];
-    NSMutableArray<UIImageView *> *cardImages = [NSMutableArray array];
-    if (card) {
-        QMSubtree(card, cardLabels, cardImages);
-    } else {
-        cardLabels = [labels mutableCopy];
-        cardImages = [images mutableCopy];
+    // ---- 昵称：按屏幕 y 排序，取顶部区域里字号最大的合格文字 ----
+    NSMutableArray<UILabel *> *cands = [NSMutableArray array];
+    for (UILabel *l in labels) {
+        CGRect f = QMFrameIn(l, root);
+        if (f.origin.y > 300 || f.size.width < 40) continue;
+        if (l.font.pointSize < 14) continue;
+        if (!QMIsNickname(l.text)) continue;
+        [cands addObject:l];
     }
+    [cands sortUsingComparator:^NSComparisonResult(UILabel *a, UILabel *b) {
+        CGRect fa = QMFrameIn(a, root), fb = QMFrameIn(b, root);
+        if (fa.origin.y < fb.origin.y - 20) return NSOrderedAscending;
+        if (fa.origin.y > fb.origin.y + 20) return NSOrderedDescending;
+        return b.font.pointSize > a.font.pointSize ? NSOrderedDescending : NSOrderedAscending;
+    }];
+    data.nickname = cands.firstObject.text;
 
-    // 昵称：用户卡里第一个「像昵称」的文字（排除 VIP / 领现金 / 会员 / 数字过长）
-    for (UILabel *l in cardLabels) {
-        NSString *t = l.text;
-        if (!t.length) continue;
-        if ([t rangeOfString:@"VIP"].location != NSNotFound) continue;
-        if ([t rangeOfString:@"领现金"].location != NSNotFound) continue;
-        if ([t rangeOfString:@"会员"].location != NSNotFound) continue;
-        if ([t rangeOfString:@"勋章"].location != NSNotFound) continue;
-        if (t.length > 24) continue;
-        data.nickname = t;
-        break;
-    }
-
-    // VIP：用户卡里含 VIP 的文字
-    for (UILabel *l in cardLabels) {
+    // ---- VIP：顶部区域里含 VIP / 绿钻 的文字 ----
+    for (UILabel *l in labels) {
+        CGRect f = QMFrameIn(l, root);
+        if (f.origin.y > 320) continue;
         if ([l.text rangeOfString:@"VIP"].location != NSNotFound ||
             [l.text rangeOfString:@"绿钻"].location != NSNotFound) {
             data.vipText = l.text;
@@ -107,42 +144,64 @@ static QMShellData *QMExtractData(UIView *root) {
         }
     }
 
-    // 头像：用户卡里最小的方形图片（头像是卡片里尺寸最小的方图）
-    UIImageView *best = nil;
-    CGFloat bestArea = CGFLOAT_MAX;
-    for (UIImageView *iv in cardImages) {
-        CGSize s = iv.image.size;
-        if (s.width <= 0 || s.height <= 0) continue;
-        CGFloat ratio = s.width / s.height;
-        if (ratio < 0.7 || ratio > 1.4) continue;
-        CGFloat area = s.width * s.height;
-        if (area < bestArea) { bestArea = area; best = iv; }
+    // ---- 头像：顶部区域内、左侧、40~110pt、接近正方、非 template 的图 ----
+    UIImageView *avatar = nil;
+    CGFloat bestScore = -CGFLOAT_MAX;
+    for (UIImageView *iv in images) {
+        if (QMTemplateImage(iv)) continue;
+        UIImage *img = QMVisibleImage(iv);
+        CGSize s = img.size;
+        if (s.width < 40 || s.height < 40) continue;
+        if (s.width / s.height < 0.75 || s.width / s.height > 1.33) continue;
+        CGRect f = QMFrameIn(iv, root);
+        if (f.origin.y < 40 || f.origin.y > 300) continue;
+        if (f.size.width < 30 || f.size.width > 110) continue;
+        CGFloat score = 120 - f.origin.x - fabs(f.size.width - 52) * 2 - f.origin.y * 0.05;
+        if (score > bestScore) { bestScore = score; avatar = iv; }
     }
-    data.avatar = best.image;
+    data.avatar = QMVisibleImage(avatar);
 
-    // 三张封面：来自收藏/最近/已购的 tile 视图
+    // ---- 封面：所有非 template 的大方图，按位置排序，去重取前 3 ----
+    NSMutableArray<UIImageView *> *coverCands = [NSMutableArray array];
+    for (UIImageView *iv in images) {
+        if (QMTemplateImage(iv)) continue;
+        UIImage *img = QMVisibleImage(iv);
+        CGSize s = img.size;
+        if (s.width < 60 || s.height < 60) continue;
+        if (s.width / s.height < 0.7 || s.width / s.height > 1.4) continue;
+        CGRect f = QMFrameIn(iv, root);
+        if (f.size.width > root.bounds.size.width * 0.8) continue;      // 全屏背景
+        if (f.size.height > root.bounds.size.height * 0.6) continue;
+        if (f.origin.y < 60) continue;                                  // 状态栏/标题区
+        [coverCands addObject:iv];
+    }
+    [coverCands sortUsingComparator:^NSComparisonResult(UIImageView *a, UIImageView *b) {
+        CGRect fa = QMFrameIn(a, root), fb = QMFrameIn(b, root);
+        if (fa.origin.y < fb.origin.y - 20) return NSOrderedAscending;
+        if (fa.origin.y > fb.origin.y + 20) return NSOrderedDescending;
+        return fa.origin.x < fb.origin.x ? NSOrderedAscending : NSOrderedDescending;
+    }];
     NSMutableArray<UIImage *> *covers = [NSMutableArray array];
+    CGRect last = CGRectZero;
+    for (UIImageView *iv in coverCands) {
+        CGRect f = QMFrameIn(iv, root);
+        if (CGRectIntersectsRect(f, CGRectInset(last, -12, -12))) continue;
+        UIImage *img = QMVisibleImage(iv);
+        if (img) { [covers addObject:img]; last = f; }
+        if (covers.count >= 3) break;
+    }
+    data.covers = covers;
+
+    // ---- tile 文字：collect 所有卡片类视图内的文字（诊断用） ----
     NSMutableArray<NSString *> *tileTexts = [NSMutableArray array];
     NSArray<UIView *> *tiles = QMFindAll(all, @"CardTile");
-    if (tiles.count < 3) {
-        tiles = QMFindAll(all, @"NicheSongList");
-    }
+    if (tiles.count < 3) tiles = QMFindAll(all, @"NicheSongList");
     for (UIView *tile in tiles) {
         NSMutableArray<UILabel *> *tl = [NSMutableArray array];
         NSMutableArray<UIImageView *> *ti = [NSMutableArray array];
         QMSubtree(tile, tl, ti);
-        for (UILabel *l in tl) [tileTexts addObject:l.text];
-        // 取 tile 内面积最大的方图当封面
-        UIImageView *cover = nil;
-        CGFloat area = 0;
-        for (UIImageView *iv in ti) {
-            CGSize s = iv.image.size;
-            CGFloat a = s.width * s.height;
-            if (a > area && s.width > 30) { area = a; cover = iv; }
-        }
-        if (cover.image) [covers addObject:cover.image];
+        for (UILabel *l in tl) if (l.text.length) [tileTexts addObject:l.text];
     }
-    data.covers = covers;
     data.tileTexts = tileTexts;
     return data;
 }
@@ -530,6 +589,34 @@ static void QMMyViewDidAppearHook(id self, SEL _cmd, BOOL animated) {
     [s appendFormat:@"封面: %lu 张\n", (unsigned long)d.covers.count];
     [s appendFormat:@"Tile 文字: %@\n", [d.tileTexts componentsJoinedByString:@" | "]];
     [s appendFormat:@"全部文字(前40): %@\n", [[d.allTexts subarrayWithRange:NSMakeRange(0, MIN(40, d.allTexts.count))] componentsJoinedByString:@" | "]];
+
+    // 详细图像清单：类名 / frame / 图片尺寸 / 是否 template（用于精确校准封面和头像）
+    NSMutableArray<UILabel *> *labels = [NSMutableArray array];
+    NSMutableArray<UIImageView *> *images = [NSMutableArray array];
+    NSMutableArray<UIView *> *all = [NSMutableArray array];
+    QMCollectViews(vc.view, labels, images, all, 0);
+    [s appendFormat:@"\n【图像清单 %lu 个 · 类名|屏幕frame|图尺寸|template】\n", (unsigned long)images.count];
+    int shown = 0;
+    for (UIImageView *iv in images) {
+        UIImage *img = QMVisibleImage(iv);
+        if (!img) continue;
+        CGRect f = QMFrameIn(iv, vc.view);
+        if (f.size.width < 24) continue;  // 过滤小图标
+        [s appendFormat:@"  %@ | %.0f,%.0f %.0fx%.0f | %.0fx%.0f | %@\n",
+            NSStringFromClass([iv class]), f.origin.x, f.origin.y, f.size.width, f.size.height,
+            img.size.width, img.size.height, QMTemplateImage(iv) ? @"TPL" : @"-"];
+        if (++shown >= 45) break;
+    }
+
+    [s appendFormat:@"\n【文字清单 %lu 个 · 类名|屏幕frame|字号|文字】\n", (unsigned long)labels.count];
+    shown = 0;
+    for (UILabel *l in labels) {
+        CGRect f = QMFrameIn(l, vc.view);
+        if (f.origin.y > 380) continue;  // 只看顶部区域
+        [s appendFormat:@"  %@ | %.0f,%.0f | %.0fpt | %@\n",
+            NSStringFromClass([l class]), f.origin.x, f.origin.y, l.font.pointSize, l.text];
+        if (++shown >= 50) break;
+    }
     return s;
 }
 
