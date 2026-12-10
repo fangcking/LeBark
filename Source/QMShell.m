@@ -9,6 +9,10 @@
 static QMShellView *QMShellOverlay;
 // 当前展示的数据（含锚点），applyData 时同步，供定义在前的所有转发函数读取。
 static QMShellData *QMShellCurrentData;
+// 当前宿主 VC（弱引用）。前置声明：点击自愈重锚时需更新它。
+static __weak UIViewController *QMShellHostVC;
+// 前置声明：当前可见顶层 VC（定义在文件下方），供点击时自愈重锚使用。
+static UIViewController *QMDiagTopViewController(void);
 
 #pragma mark - 提取到的数据
 
@@ -50,14 +54,16 @@ static QMShellData *QMMergeShellData(QMShellData *fresh, QMShellData *stored) {
     if (!fresh.tileViews.count) fresh.tileViews = stored.tileViews;
     // 锚点是官方 view 对象引用，必须继承：延迟重绘时官方结构可能暂时重建，
     // 别把已经锚定好的入口擦掉（擦掉后又退回关键词搜索 → 误跳/失效）。
-    if (!fresh.likeAnchor) fresh.likeAnchor = stored.likeAnchor;
-    if (!fresh.recentAnchor) fresh.recentAnchor = stored.recentAnchor;
-    if (!fresh.purchasedAnchor) fresh.purchasedAnchor = stored.purchasedAnchor;
-    if (!fresh.memberAnchor) fresh.memberAnchor = stored.memberAnchor;
-    if (!fresh.settingAnchor) fresh.settingAnchor = stored.settingAnchor;
-    if (!fresh.createPlaylistAnchor) fresh.createPlaylistAnchor = stored.createPlaylistAnchor;
-    if (!fresh.selfPlaylistAnchor) fresh.selfPlaylistAnchor = stored.selfPlaylistAnchor;
-    if (!fresh.favPlaylistAnchor) fresh.favPlaylistAnchor = stored.favPlaylistAnchor;
+    // 只继承仍挂在 window 上的锚点。切账号后官方 view 树重建，旧锚点脱离 window
+    // （window==nil）——继承它会导致点击对着已销毁的 view 发触摸，全部静默失效。
+    if (!fresh.likeAnchor && stored.likeAnchor.window) fresh.likeAnchor = stored.likeAnchor;
+    if (!fresh.recentAnchor && stored.recentAnchor.window) fresh.recentAnchor = stored.recentAnchor;
+    if (!fresh.purchasedAnchor && stored.purchasedAnchor.window) fresh.purchasedAnchor = stored.purchasedAnchor;
+    if (!fresh.memberAnchor && stored.memberAnchor.window) fresh.memberAnchor = stored.memberAnchor;
+    if (!fresh.settingAnchor && stored.settingAnchor.window) fresh.settingAnchor = stored.settingAnchor;
+    if (!fresh.createPlaylistAnchor && stored.createPlaylistAnchor.window) fresh.createPlaylistAnchor = stored.createPlaylistAnchor;
+    if (!fresh.selfPlaylistAnchor && stored.selfPlaylistAnchor.window) fresh.selfPlaylistAnchor = stored.selfPlaylistAnchor;
+    if (!fresh.favPlaylistAnchor && stored.favPlaylistAnchor.window) fresh.favPlaylistAnchor = stored.favPlaylistAnchor;
     // 按槽位合并：某一格没抓到图，沿用上次同格的图，既保留异步加载结果又不串行错位。
     if (stored.covers.count) {
         NSMutableArray *merged = [fresh.covers mutableCopy] ?: [NSMutableArray array];
@@ -286,7 +292,7 @@ static UIView *QMAnchorRecentTitleButton(UIView *root, NSArray<UIView *> *all) {
     for (UIView *v in all) {
         if (!QMClassContains(v, @"RecentPlay")) continue;
         CGRect f = QMFrameIn(v, root);
-        if (f.origin.y < 350 || f.origin.y > 520) continue;
+        if (f.origin.y < 300 || f.origin.y > 620) continue;
         cardTop = MIN(cardTop, f.origin.y);
     }
     UIView *best = nil;
@@ -295,8 +301,8 @@ static UIView *QMAnchorRecentTitleButton(UIView *root, NSArray<UIView *> *all) {
         if (![v isKindOfClass:[UIButton class]]) continue;
         CGRect f = QMFrameIn(v, root);
         if (f.size.width < W * 0.7) continue;
-        if (f.origin.y < 350 || f.origin.y > 430) continue;
-        if (cardTop != CGFLOAT_MAX && (f.origin.y > cardTop || cardTop - f.origin.y > 80)) continue;
+        if (f.origin.y < 300 || f.origin.y > 560) continue;
+        if (cardTop != CGFLOAT_MAX && (f.origin.y > cardTop || cardTop - f.origin.y > 140)) continue;
         CGFloat score = f.size.width;
         UIView *cell = v.superview;
         while (cell && ![cell isKindOfClass:[UITableViewCell class]]) cell = cell.superview;
@@ -356,11 +362,12 @@ static void QMAnchorEntrances(QMShellData *data, UIView *root) {
     // 注意：这三个绝不是 tileViews——tileViews 是"最近播放"标题下面的三张封面
     // 卡片（已播歌曲/歌单/歌单），旧版错误地把它当喜欢/最近/已购，所以点错。
     // 新逻辑：按文案锚到红框里的 label/图标；收藏/已购限 y<445，最近播放限 y<500。
-    data.likeAnchor      = QMAnchorViewByTextInRange(root, @[@"收藏"], 350, 445);
-    data.purchasedAnchor = QMAnchorViewByTextInRange(root, @[@"已购", @"已购买"], 350, 445);
-    // 最近播放：整行按钮，不用文案（旧版在 445~515 找不到 → 未锚定）
+    // y 区间放宽：SVIP 账号顶部多一行，入口整体下移；原窄区间会抓空。
+    data.likeAnchor      = QMAnchorViewByTextInRange(root, @[@"收藏"], 300, 560);
+    data.purchasedAnchor = QMAnchorViewByTextInRange(root, @[@"已购", @"已购买"], 300, 560);
+    // 最近播放：整行按钮，不用文案
     data.recentAnchor = QMAnchorRecentTitleButton(root, sAll);
-    if (!data.recentAnchor) data.recentAnchor = QMAnchorViewByTextInRange(root, @[@"最近播放"], 360, 430);
+    if (!data.recentAnchor) data.recentAnchor = QMAnchorViewByTextInRange(root, @[@"最近播放"], 300, 560);
 
     // 图标兜底：若文案锚定失败（图标+文字分属不同 view），在心形/购物袋位置
     // 找可点击图标。y 430~530 是红框图标区，按 x 左/右区分收藏与已购。
@@ -373,7 +380,7 @@ static void QMAnchorEntrances(QMShellData *data, UIView *root) {
         CGFloat W = root.bounds.size.width;
         for (UIView *v in aAll) {
             CGRect f = QMFrameIn(v, root);
-            if (f.origin.y < 425 || f.origin.y > 500) continue;
+            if (f.origin.y < 380 || f.origin.y > 570) continue;
             if (f.size.width < 30 || f.size.width > 120) continue;
             BOOL act = [v isKindOfClass:[UIControl class]] || v.gestureRecognizers.count > 0;
             if (!act) continue;
@@ -386,7 +393,7 @@ static void QMAnchorEntrances(QMShellData *data, UIView *root) {
 
     // 会员中心 / 新建歌单 / 自建歌单 / 收藏歌单：按各自专属文案锚定。
     // 自建/收藏歌单在同一行，用文案+子串精确定位（见 QMLabelPointForKeyword）。
-    data.memberAnchor = QMAnchorViewByText(root, @[@"会员中心", @"绿钻会员"], 400);
+    data.memberAnchor = QMAnchorViewByText(root, @[@"会员中心", @"绿钻会员"], 520);
     data.createPlaylistAnchor = QMAnchorViewByText(root, @[@"新建歌单", @"创建歌单", @"导入歌单", @"+ 新建歌单"], 0);
     data.selfPlaylistAnchor = QMAnchorViewByText(root, @[@"自建歌单"], 0);
     data.favPlaylistAnchor = QMAnchorViewByText(root, @[@"收藏歌单"], 0);
@@ -432,8 +439,11 @@ static QMShellData *QMExtractData(UIView *root) {
     }];
     if (!data.nickname.length) data.nickname = cands.firstObject.text;
 
-    // ---- VIP / 会员状态：优先「会员还有N天到期」，其次 VIP / 绿钻 ----
+    // ---- VIP / 会员状态：优先到期文案；其次 SVIP / 超级会员 / 豪华绿钻 / VIP ----
+    // SVIP 账号顶部多一行会员标识、整页下移，y 上限放宽到 480（原 320 会漏抓）。
     for (UILabel *l in labels) {
+        CGRect f = QMFrameIn(l, root);
+        if (f.origin.y > 480) continue;
         if ([l.text rangeOfString:@"会员还有"].location != NSNotFound &&
             [l.text rangeOfString:@"到期"].location != NSNotFound) {
             data.vipText = l.text;
@@ -441,14 +451,18 @@ static QMShellData *QMExtractData(UIView *root) {
         }
     }
     if (!data.vipText.length) {
-        for (UILabel *l in labels) {
-            CGRect f = QMFrameIn(l, root);
-            if (f.origin.y > 320) continue;
-            if ([l.text rangeOfString:@"VIP"].location != NSNotFound ||
-                [l.text rangeOfString:@"绿钻"].location != NSNotFound) {
-                data.vipText = l.text;
-                break;
+        NSArray *vipKeys = @[@"SVIP", @"超级会员", @"豪华绿钻", @"绿钻", @"VIP"];
+        for (NSString *key in vipKeys) {
+            for (UILabel *l in labels) {
+                CGRect f = QMFrameIn(l, root);
+                if (f.origin.y > 480 || l.text.length > 14) continue;
+                if ([l.text rangeOfString:key options:NSCaseInsensitiveSearch].location != NSNotFound &&
+                    [l.text rangeOfString:@"中心"].location == NSNotFound) {
+                    data.vipText = l.text;
+                    break;
+                }
             }
+            if (data.vipText.length) break;
         }
     }
 
@@ -1179,7 +1193,40 @@ static BOOL QMTapAnchorReliable(UIView *anchor) {
     return QMTapOfficialView(anchor, NULL);
 }
 
+// 切账号后官方"我的"页 view 树整体重建，旧锚点全部脱离 window（window==nil），
+// 直接点击会静默失效。这里在点击瞬间校验：关键入口锚点任一失效，就从当前可见的
+// 官方页重新提取数据并重锚，再把新锚点写回 self.data / 全局，随后照常走点击流程。
+// 注意 QMCollectViews 已跳过 QMShellView，重提取不会把自绘层文字误当官方控件。
+static void QMReanchorIfStale(QMShellView *ov) {
+    if (!ov) return;
+    QMShellData *d = ov.data;
+    if (!d) return;
+    BOOL stale = !d.likeAnchor.window || !d.recentAnchor.window || !d.purchasedAnchor.window;
+    if (!stale) return;
+    UIViewController *vc = QMDiagTopViewController();
+    if (!vc || !vc.isViewLoaded || !vc.view.window) return;
+    NSString *cls = NSStringFromClass([vc class]);
+    if ([cls rangeOfString:@"MyMusic"].location == NSNotFound) return;  // 只认"我的"页
+    QMShellHostVC = vc;
+    QMShellData *fresh = QMExtractData(vc.view);
+    if (!fresh) return;
+    // 只替换锚点引用；头像/封面等展示数据保持不变，避免闪烁。
+    d.likeAnchor = fresh.likeAnchor;
+    d.recentAnchor = fresh.recentAnchor;
+    d.purchasedAnchor = fresh.purchasedAnchor;
+    d.memberAnchor = fresh.memberAnchor;
+    d.settingAnchor = fresh.settingAnchor;
+    d.createPlaylistAnchor = fresh.createPlaylistAnchor;
+    d.selfPlaylistAnchor = fresh.selfPlaylistAnchor;
+    d.favPlaylistAnchor = fresh.favPlaylistAnchor;
+    // VIP/昵称若新数据抓到了也同步（切账号文案变化）。
+    if (fresh.vipText.length) d.vipText = fresh.vipText;
+    if (fresh.nickname.length) d.nickname = fresh.nickname;
+    QMShellCurrentData = d;
+}
+
 - (void)cardTapped:(UIButton *)sender {
+    QMReanchorIfStale(self);  // 切账号后锚点失效 → 现场重锚
     QMShellData *d = self.data;
     BOOL done = NO;
     switch (sender.tag) {
@@ -1218,6 +1265,7 @@ static BOOL QMTapAnchorReliable(UIView *anchor) {
 }
 
 - (void)settingTapped {
+    QMReanchorIfStale(self);  // 切账号后锚点失效 → 现场重锚
     // 点齿轮 = 官方右上角三条杠菜单；不收起自绘层、不跳回原界面。
     QMForwardSettingsTap();
 }
@@ -1228,22 +1276,33 @@ static BOOL QMTapAnchorReliable(UIView *anchor) {
 
 static NSMutableSet<NSString *> *QMHookedShellClasses;
 static NSMutableDictionary<NSString *, NSValue *> *QMOrigViewDidAppear;
-static __weak UIViewController *QMShellHostVC;
 static BOOL QMShellInstalled = NO;
 
 static void QMAttachShell(UIViewController *vc) {
     if (!vc || !vc.isViewLoaded) return;
-    if (QMShellOverlay && QMShellOverlay.superview == vc.view) return;
+    // 旧逻辑在这里直接 return：切账号后"我的"页重新出现却不刷新，VIP/昵称/
+    // 锚点全是上一个账号的（锚点已脱离 window → 点击全失效）。改为重新提取刷新。
+    BOOL reattach = (QMShellOverlay && QMShellOverlay.superview == vc.view);
 
-    QMShellData *data = QMMergeShellData(QMExtractData(vc.view), QMShellCurrentData);
+    QMShellData *freshData = QMExtractData(vc.view);
+    // 换账号检测：昵称变了 → 账号切换，丢弃旧账号的头像/封面/VIP，避免串数据。
+    BOOL accountChanged = NO;
+    if (reattach && QMShellCurrentData.nickname.length && freshData.nickname.length &&
+        ![QMShellCurrentData.nickname isEqualToString:freshData.nickname]) {
+        accountChanged = YES;
+    }
+    QMShellData *data = accountChanged ? freshData
+                    : QMMergeShellData(freshData, QMShellCurrentData);
 
     if (!QMShellOverlay) {
         QMShellOverlay = [[QMShellView alloc] initWithFrame:vc.view.bounds];
         QMShellOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     }
     QMShellOverlay.frame = vc.view.bounds;
-    [vc.view addSubview:QMShellOverlay];
-    [vc.view bringSubviewToFront:QMShellOverlay];
+    if (!reattach) {
+        [vc.view addSubview:QMShellOverlay];
+        [vc.view bringSubviewToFront:QMShellOverlay];
+    }
     [QMShellOverlay applyData:data];
     QMShellHostVC = vc;
 

@@ -77,6 +77,6 @@ jobs:
           git push -f origin "$TAG" >/dev/null 2>&1 || true
           gh release create "$TAG" QMDeclutter.dylib \
             --title "QMDeclutter QQ音乐界面净化（dylib 注入）" \
-            --notes "v1.12：1) 照抄参考图——头像+会员改为一个白色大外框（高 158pt，上半头像区/下半浅黄会员条，中间 1px 分隔线，黄条四周留白底部留白），齿轮移回框外上方右侧并缩小到 24pt。2) 自建/收藏歌单间距收紧紧挨；收藏歌单点击改为按关键词子串精确定位并 clamp 到 60% 宽，修复点了没反应。3) 三卡片(喜欢/最近/已购)保留用户认可的大封面铺满布局不动。仅交付 dylib。" \
+            --notes "v1.13：修复切账号后 SVIP 不显示 + 喜欢/最近/已购点击全失效。根因：SVIP 账号顶部多一行会员标识致整页下移，旧代码硬编码 y 区间抓不到新锚点，且把已脱离 window 的旧账号锚点继承下来，点击静默失败。修复：①锚点只继承仍在 window 的；②点击时若锚点失效，现场从当前可见官方页重新提取并重锚；③切账号时检测昵称变化，重新提取刷新(丢弃旧账号数据)；④放宽锚定 y 区间；⑤VIP 提取新增 SVIP/超级会员/豪华绿钻关键词并放宽 y。仅交付 dylib。" \
             --target "$GITHUB_SHA"
           echo "DYLIB 直链： https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/QMDeclutter.dylib"
