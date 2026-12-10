@@ -360,8 +360,11 @@ static BOOL QMInvokeCellSelection(UIView *v) {
             NSIndexPath *path = [table indexPathForCell:(UITableViewCell *)cell];
             if (!path || !table.allowsSelection) return NO;
             id<UITableViewDelegate> delegate = table.delegate;
-            if ([delegate respondsToSelector:@selector(tableView:shouldSelectRowAtIndexPath:)] &&
-                ![delegate tableView:table shouldSelectRowAtIndexPath:path]) return NO;
+            if ([delegate respondsToSelector:@selector(tableView:willSelectRowAtIndexPath:)]) {
+                NSIndexPath *wanted = [delegate tableView:table willSelectRowAtIndexPath:path];
+                if (!wanted) return NO;
+                path = wanted;
+            }
             [table selectRowAtIndexPath:path animated:NO scrollPosition:UITableViewScrollPositionNone];
             if ([delegate respondsToSelector:@selector(tableView:didSelectRowAtIndexPath:)]) {
                 [delegate tableView:table didSelectRowAtIndexPath:path];
