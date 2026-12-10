@@ -11,6 +11,32 @@ static const CGFloat kWidth  = 320;
 static const CGFloat kHeight = 372;
 static const CGFloat kEdge   = 10;
 
+// 诊断日志：同时写到 App 的 tmp 和 Documents，用户可用 Filza 查看。
+// 目的是定位"注入后没球"到底卡在哪一步（constructor / 找窗口 / 挂载）。
+void QMVWriteDiag(NSString *msg) {
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateFormat = @"HH:mm:ss";
+    NSString *line = [NSString stringWithFormat:@"[%@] %@\n", [df stringFromDate:[NSDate date]], msg];
+    NSArray *paths = @[
+        [NSTemporaryDirectory() stringByAppendingPathComponent:@"qmvspoof_diag.log"],
+        [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/qmvspoof_diag.log"]
+    ];
+    for (NSString *p in paths) {
+        @try {
+            NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:p];
+            if (!fh) {
+                [[NSData data] writeToFile:p atomically:YES];
+                fh = [NSFileHandle fileHandleForWritingAtPath:p];
+            }
+            if (fh) {
+                [fh seekToEndOfFile];
+                [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+                [fh closeFile];
+            }
+        } @catch (NSException *e) { /* 日志失败不影响功能 */ }
+    }
+}
+
 #pragma mark - 穿透视图：空白处让触摸穿过，不吞 App 点击
 
 @interface QMVPassthroughView : UIView
@@ -45,7 +71,8 @@ static const CGFloat kEdge   = 10;
 #pragma mark - 面板
 
 @interface QMVPanel ()
-@property (nonatomic, strong) QMVOverlayWindow *window;
+@property (nonatomic, strong) UIWindow *window;      // 宿主窗口（App 现有窗口，不新建）
+@property (nonatomic, strong) UIView *hostRoot;      // 挂在宿主窗口上的穿透容器
 @property (nonatomic, strong) UIView *ball;
 @property (nonatomic, strong) UIView *panel;
 @property (nonatomic, strong) UITextField *versionField;
@@ -62,74 +89,82 @@ static const CGFloat kEdge   = 10;
     return o;
 }
 
-// SceneDelegate 架构关键：iOS 13+ 新建 UIWindow 必须 initWithWindowScene: 绑定场景，
-// 否则窗口不在任何 scene 的 windows 列表里，系统根本不渲染——表现为"注入成功但球不显示"。
-// 前台激活的 scene 优先；尚未激活但有 scene 也接受（启动早期即可挂载）。
-- (UIWindowScene *)activeScene {
-    if (@available(iOS 13.0, *)) {
-        UIApplication *app = [UIApplication sharedApplication];
-        UIWindowScene *fallback = nil;
-        for (UIScene *scene in app.connectedScenes) {
-            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
-            UIWindowScene *ws = (UIWindowScene *)scene;
-            if (ws.activationState == UISceneActivationStateForegroundActive) return ws;
-            if (!fallback) fallback = ws;
-        }
-        return fallback;
-    }
-    return nil;
-}
-
+// 找 App 现有主窗口作为宿主：不新建任何窗口，直接把穿透容器挂上去。
+// 遍历顺序：keyWindow → scene.windows 里第一个可见的 → app.windows → delegate.window。
+// 用 app.windows/delegate 兜底是关键——某些 Flutter 应用 connectedScenes 拿不到 UIWindowScene。
 - (UIWindow *)keyWindow {
     UIApplication *app = [UIApplication sharedApplication];
-    UIWindowScene *scene = [self activeScene];
-    if (scene) {
-        for (UIWindow *w in scene.windows) {
-            if (w.isKeyWindow && w != self.window) return w;
+    UIWindow *result = nil;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    result = app.keyWindow;
+#pragma clang diagnostic pop
+    if (result && result.bounds.size.width > 0) return result;
+
+    if (@available(iOS 13.0, *)) {
+        for (UIScene *scene in app.connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                if (w.isKeyWindow && w.bounds.size.width > 0) return w;
+            }
         }
-        for (UIWindow *w in scene.windows) {
-            if (w != self.window && w.bounds.size.width > 0) return w;
+        for (UIScene *scene in app.connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                if (!w.hidden && w.bounds.size.width > 0) return w;
+            }
         }
     }
     for (UIWindow *w in app.windows) {
-        if (w != self.window && w.bounds.size.width > 0) return w;
+        if (!w.hidden && w.bounds.size.width > 0) return w;
+    }
+    id<UIApplicationDelegate> del = app.delegate;
+    if ([del respondsToSelector:@selector(window)]) {
+        UIWindow *dw = (UIWindow *)[del performSelector:@selector(window)];
+        if (dw && dw.bounds.size.width > 0) return dw;
     }
     return nil;
 }
 
-- (void)present {
-    // 幂等：已经建好且可见就跳过。
-    if (self.window && !self.window.hidden) return;
+// 球是否真的在一个"当前可见窗口"上（防止挂到临时窗口 / rootView 被替换后丢失）。
+- (BOOL)ballIsOnLiveWindow {
+    if (!self.ball || !self.ball.superview) return NO;
+    UIWindow *ballWin = self.ball.window;
+    UIWindow *live = [self keyWindow];
+    return ballWin && !ballWin.hidden && ballWin == live;
+}
 
-    UIWindow *key = [self keyWindow];
-    UIWindowScene *scene = [self activeScene];
-    if (@available(iOS 13.0, *)) {
-        // 没有 scene 就别硬建窗口：initWithFrame: 出来的窗口不在任何场景里，不会显示，
-        // 还会被 self.window 幂等逻辑挡住后续重试。直接返回，等下一轮通知/重试。
-        if (!scene) return;
+- (void)present {
+    // 幂等：球确实在当前可见窗口上才跳过；否则（挂到临时窗/宿主被换）重挂。
+    if ([self ballIsOnLiveWindow]) return;
+    UIView *curHostView = self.window.rootViewController ? self.window.rootViewController.view : self.window;
+    if (self.hostRoot && curHostView && self.hostRoot.superview != curHostView) {
+        [self.hostRoot removeFromSuperview];
+        self.hostRoot = nil; self.ball = nil; self.panel = nil;
+    } else if (self.ball && self.ball.superview) {
+        [self.ball removeFromSuperview];
+        self.ball = nil; self.panel = nil;
     }
-    CGRect bounds = key.bounds;
-    if (bounds.size.width <= 0 && scene) bounds = scene.coordinateSpace.bounds;
+
+    UIWindow *host = [self keyWindow];
+    if (!host) {
+        QMVWriteDiag(@"present: 找不到宿主窗口，等下一轮重试");
+        return;
+    }
+    CGRect bounds = host.bounds;
     if (bounds.size.width <= 0) bounds = [UIScreen mainScreen].bounds;
 
-    QMVOverlayWindow *win = nil;
-    if (@available(iOS 13.0, *)) {
-        if (scene) {
-            win = [[QMVOverlayWindow alloc] initWithWindowScene:scene];
-            win.frame = bounds;
-        }
-    }
-    if (!win) win = [[QMVOverlayWindow alloc] initWithFrame:bounds];
-    win.windowLevel = UIWindowLevelAlert + 10;
-    win.backgroundColor = [UIColor clearColor];
-    QMVOverlayVC *vc = [[QMVOverlayVC alloc] init];
-    win.rootViewController = vc;
-
-    // 关键：不 makeKeyAndVisible、不抢 keyWindow（Flutter/SceneDelegate 下会立刻失去显示）。
-    // 绑定 scene + 设 rootVC + win.hidden=NO 即可显示。
-    UIView *root = vc.view;  // 触发 loadView 建立 passthrough 根视图
-    win.hidden = NO;
-    self.window = win;
+    // 核心：不新建 UIWindow。直接把穿透容器挂到 App 现有主窗口上，
+    // 宿主可见 → 球必然可见；也不存在 scene 绑定 / keyWindow 抢占问题。
+    QMVPassthroughView *root = [[QMVPassthroughView alloc] initWithFrame:bounds];
+    root.backgroundColor = [UIColor clearColor];
+    root.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    UIView *hostView = host.rootViewController ? host.rootViewController.view : host;
+    [hostView addSubview:root];
+    self.window = host;
+    self.hostRoot = root;
+    QMVWriteDiag([NSString stringWithFormat:@"present: 已挂载到宿主 %@ / root=%@ / bounds=%@",
+                  NSStringFromClass([host class]), NSStringFromClass([hostView class]), NSStringFromCGRect(bounds)]);
 
     // 悬浮球（可拖动）
     CGFloat by = CGRectGetMidY(bounds) - kBall/2;

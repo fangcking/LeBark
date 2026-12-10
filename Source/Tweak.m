@@ -7,7 +7,9 @@
 // hook 必须在 package_info_plus 读版本号之前装好，所以放 constructor 最前。
 __attribute__((constructor)) static void QMVersionSpoofEntry(void) {
     @autoreleasepool {
-        [QMVHook install];
+        QMVWriteDiag(@"===== constructor 执行：dylib 已加载 =====");
+        BOOL hooked = [QMVHook install];
+        QMVWriteDiag([NSString stringWithFormat:@"QMVHook install=%d", hooked]);
 
         // 这个 App 是 SceneDelegate / Flutter，constructor 阶段还没有可用的 keyWindow。
         // 之前只 delay 2s 挂一次，时机不对就永远没球。改为：
