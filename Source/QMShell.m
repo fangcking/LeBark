@@ -1037,7 +1037,6 @@ static BOOL QMTapAnchor(UIView *anchor) {
 
 - (void)cardTapped:(UIButton *)sender {
     QMShellData *d = self.data;
-    NSArray<UIView *> *tiles = d.tileViews;
     BOOL done = NO;
     switch (sender.tag) {
         case 1:  // 收藏（红框心形，不是封面卡片）
