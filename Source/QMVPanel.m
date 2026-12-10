@@ -11,22 +11,11 @@ static const CGFloat kWidth  = 320;
 static const CGFloat kHeight = 372;
 static const CGFloat kEdge   = 10;
 
-// 诊断日志：同时写到 App 的 tmp 和 Documents，用户可用 Filza 查看。
-// 目的是定位"注入后没球"到底卡在哪一步（constructor / 找窗口 / 挂载）。
+// 诊断日志：只写到 App 沙盒文件（用户平时看不到，不干扰剪贴板）。
 void QMVWriteDiag(NSString *msg) {
     NSDateFormatter *df = [[NSDateFormatter alloc] init];
     df.dateFormat = @"HH:mm:ss";
     NSString *line = [NSString stringWithFormat:@"[%@] %@\n", [df stringFromDate:[NSDate date]], msg];
-    // 剪贴板兜底：用户打开任意输入框长按粘贴即可看到诊断，不必去找 App 沙盒目录。
-    @try {
-        UIPasteboard *pb = [UIPasteboard generalPasteboard];
-        NSString *prev = pb.string ?: @"";
-        if ([prev rangeOfString:@"QMVersionSpoof DIAG"].location == NSNotFound) {
-            prev = @"QMVersionSpoof DIAG =====";
-        }
-        pb.string = [prev stringByAppendingFormat:@"\n%@", line];
-    } @catch (NSException *e) { /* 剪贴板失败不影响功能 */ }
-
     NSArray *paths = @[
         @"/tmp/qmvspoof_diag.log",
         @"/private/tmp/qmvspoof_diag.log",
