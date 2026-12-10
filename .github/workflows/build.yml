@@ -1,4 +1,4 @@
-name: Build QMDeclutter DEB
+name: Build QMDeclutter Dylib
 
 on:
   workflow_dispatch:
@@ -33,12 +33,12 @@ jobs:
       - name: Brew GNU make
         run: brew install make
 
-      - name: Build rootless deb
+      - name: Build dylib
         run: |
           export PATH="/opt/homebrew/opt/make/libexec/gnubin:/usr/local/opt/make/libexec/gnubin:$PATH"
           set +e
           make clean
-          make package FINALPACKAGE=1 2>&1 | tee build.log
+          make FINALPACKAGE=1 2>&1 | tee build.log
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
             echo "===== 编译错误标注 ====="
@@ -48,30 +48,25 @@ jobs:
             exit "$STATUS"
           fi
           echo "===== 产物 ====="
-          ls -lh packages/*.deb
+          find .theos -name 'QMDeclutter.dylib' -ls
 
-      - name: Collect deb and dylib
-        id: deb
+      - name: Collect dylib
+        id: dylib
         run: |
           set -e
-          DEB=$(find packages -name '*.deb' | head -n 1)
-          test -n "$DEB"
-          cp "$DEB" QMDeclutter.deb
           DYLIB=$(find .theos -name 'QMDeclutter.dylib' | head -n 1)
-          if [ -n "$DYLIB" ]; then cp "$DYLIB" QMDeclutter.dylib; fi
-          ls -lh QMDeclutter.deb QMDeclutter.dylib 2>/dev/null || true
-          file QMDeclutter.deb
+          test -n "$DYLIB"
+          cp "$DYLIB" QMDeclutter.dylib
+          ls -lh QMDeclutter.dylib
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: QMDeclutter-DEB
-          path: |
-            QMDeclutter.deb
-            QMDeclutter.dylib
+          name: QMDeclutter-DYLIB
+          path: QMDeclutter.dylib
           if-no-files-found: error
 
-      - name: Publish deb to GitHub Release
+      - name: Publish dylib to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -80,9 +75,8 @@ jobs:
           gh release delete "$TAG" --yes >/dev/null 2>&1 || true
           git tag -f "$TAG" >/dev/null 2>&1 || true
           git push -f origin "$TAG" >/dev/null 2>&1 || true
-          gh release create "$TAG" QMDeclutter.deb QMDeclutter.dylib \
-            --title "QMDeclutter QQ音乐界面净化（巨魔 deb）" \
-            --notes "v0.8 自绘我的页：修复喜欢误跳会员中心（移除坐标兜底）、最近/已购点击（兼容多 target 手势与 cell 代理）、图片丢失（收集 layer.contents/currentFrame 并多次延迟合并重绘）、设置闪退（改为查找官方菜单控件，限制 tap 手势并安全调用）。" \
+          gh release create "$TAG" QMDeclutter.dylib \
+            --title "QMDeclutter QQ音乐界面净化（dylib 注入）" \
+            --notes "v0.8 自绘我的页：修复喜欢误跳会员中心（移除坐标兜底）、最近/已购点击（兼容多 target 手势与 cell 代理）、图片丢失（收集 layer.contents/currentFrame 并多次延迟合并重绘）、设置闪退（改为查找官方菜单控件，限制 tap 手势并安全调用）。仅交付 dylib：注入工具只支持该格式，不再生成 deb。" \
             --target "$GITHUB_SHA"
-          echo "DEB 直链： https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/QMDeclutter.deb"
           echo "DYLIB 直链： https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/QMDeclutter.dylib"

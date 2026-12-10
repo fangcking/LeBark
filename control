@@ -5,4 +5,4 @@ Architecture: iphoneos-arm64
 Maintainer: QMDeclutter
 Author: QMDeclutter
 Section: Tweaks
-Description: QQ音乐界面净化（阶段 1 探测版）——只读诊断悬浮球，输出 tab 结构、首页类名、已加载广告模块与可用 scheme。不修改任何行为。通过 TrollFools 注入 QQ音乐使用。
+Description: QQ音乐界面净化——自绘简洁版「我的」页，诊断悬浮球与面板。仅提供 dylib，通过 TrollFools 注入 QQ音乐使用。
