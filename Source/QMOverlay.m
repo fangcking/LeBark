@@ -144,8 +144,10 @@ static const CGFloat kEdgeMargin = 8;
     if (!key) return;
     CGRect screen = key.bounds;
 
-    UIWindow *win = [[UIWindow alloc] initWithFrame:screen];
-    win.windowLevel = UIWindowLevelAlert + 1;
+    // 必须用 QMOverlayWindow（重写了 hitTest 让空白处穿透）。
+    // 用普通 UIWindow 会在空白处返回 window 自己，吞掉整屏触摸。
+    QMOverlayWindow *win = [[QMOverlayWindow alloc] initWithFrame:screen];
+    win.windowLevel = UIWindowLevelAlert + 10;
     win.backgroundColor = [UIColor clearColor];
     QMOverlayRootViewController *rc = [QMOverlayRootViewController new];
     win.rootViewController = rc;
