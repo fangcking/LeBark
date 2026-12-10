@@ -77,6 +77,6 @@ jobs:
           git push -f origin "$TAG" >/dev/null 2>&1 || true
           gh release create "$TAG" QMDeclutter.dylib \
             --title "QMDeclutter QQ音乐界面净化（dylib 注入）" \
-            --notes "v0.8 自绘我的页：修复喜欢误跳会员中心（移除坐标兜底）、最近/已购点击（兼容多 target 手势与 cell 代理）、图片丢失（收集 layer.contents/currentFrame 并多次延迟合并重绘）、设置闪退（改为查找官方菜单控件，限制 tap 手势并安全调用）。仅交付 dylib：注入工具只支持该格式，不再生成 deb。" \
+            --notes "v0.9：封面/头像改为官方视图截图；喜欢/最近/已购/自建/收藏/会员中心直接转发到对应官方卡片；设置穿透自绘层精确命中三条杠且只触发一次，修复先跳装扮中心；补上自建歌单/收藏歌单按钮。仅交付 dylib，不再生成 deb。" \
             --target "$GITHUB_SHA"
           echo "DYLIB 直链： https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/QMDeclutter.dylib"
