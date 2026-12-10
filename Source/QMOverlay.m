@@ -49,7 +49,7 @@ static const CGFloat kEdgeMargin = 8;
 @property (nonatomic, strong) UIView *ball;
 @property (nonatomic, strong) UIView *panel;
 @property (nonatomic, strong) UITextView *textView;
-@property (nonatomic, strong) UIButton *copyButton;
+@property (nonatomic, strong) UIButton *clipButton;
 @property (nonatomic, assign) BOOL panelVisible;
 @end
 
@@ -62,7 +62,7 @@ static const CGFloat kEdgeMargin = 8;
     return instance;
 }
 
-- (UIView *)makeButtonWithTitle:(NSString *)title action:(SEL)action {
+- (UIButton *)makeButtonWithTitle:(NSString *)title action:(SEL)action {
     UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
     btn.backgroundColor = [UIColor colorWithWhite:1 alpha:0.12];
     btn.layer.cornerRadius = 8;
@@ -126,7 +126,7 @@ static const CGFloat kEdgeMargin = 8;
     [panel addSubview:title];
 
     UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(14, 34, kPanelWidth - 28, 16)];
-    hint.text = @"只读不修改，点「复制」把结果发给我";
+    hint.text = @"只读不改动 · 首页 / 我的 各点一次检测";
     hint.textColor = [UIColor colorWithWhite:0.62 alpha:1];
     hint.font = [UIFont systemFontOfSize:11];
     [panel addSubview:hint];
@@ -147,7 +147,7 @@ static const CGFloat kEdgeMargin = 8;
     copy.frame = CGRectMake(10, 402, 142, 36);
     copy.tag = 101;
     [panel addSubview:copy];
-    self.copyButton = copy;
+    self.clipButton = copy;
 
     UIButton *refresh = [self makeButtonWithTitle:@"重新检测" action:@selector(refreshTapped)];
     refresh.frame = CGRectMake(168, 402, 142, 36);
@@ -175,10 +175,10 @@ static const CGFloat kEdgeMargin = 8;
 - (void)copyTapped {
     UIPasteboard *pb = [UIPasteboard generalPasteboard];
     pb.string = self.textView.text ?: @"";
-    [self.copyButton setTitle:@"已复制 ✓" forState:UIControlStateNormal];
+    [self.clipButton setTitle:@"已复制 ✓" forState:UIControlStateNormal];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.4 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        [self.copyButton setTitle:@"复制全部" forState:UIControlStateNormal];
+        [self.clipButton setTitle:@"复制全部" forState:UIControlStateNormal];
     });
 }
 

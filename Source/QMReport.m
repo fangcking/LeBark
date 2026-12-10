@@ -154,6 +154,32 @@ static NSArray<NSString *> *QMAdClasses(void) {
     return result;
 }
 
+#pragma mark - 视图树 dump
+
+static void QMDumpTree(UIView *view,
+                       int depth,
+                       int maxDepth,
+                       NSMutableArray<NSString *> *lines,
+                       int *budget) {
+    if (!view || depth > maxDepth || *budget <= 0) return;
+    NSString *indent = [@"" stringByPaddingToLength:(NSUInteger)(depth * 2)
+                                          withString:@" " startingAtIndex:0];
+    *budget -= 1;
+    [lines addObject:[NSString stringWithFormat:@"%@%@\n", indent, NSStringFromClass(view.class)]];
+    for (UIView *sub in view.subviews) {
+        QMDumpTree(sub, depth + 1, maxDepth, lines, budget);
+    }
+}
+
+static UIViewController *QMCurrentTopViewController(UITabBarController *tab) {
+    if (!tab) return nil;
+    UIViewController *selected = tab.selectedViewController;
+    if ([selected isKindOfClass:[UINavigationController class]]) {
+        return ((UINavigationController *)selected).topViewController;
+    }
+    return selected;
+}
+
 #pragma mark - 报告
 
 NSString *QMReportBuildText(void) {
@@ -212,6 +238,30 @@ NSString *QMReportBuildText(void) {
             [out appendFormat:@"  %@\n", [names componentsJoinedByString:@" > "]];
         } else {
             [out appendFormat:@"  %@（非导航容器）\n", QMLastTwoComponents(NSStringFromClass(first.class))];
+        }
+    }
+    [out appendString:@"\n"];
+
+    // ---- 当前页面结构 ----
+    [out appendString:@"【当前页面视图结构】\n"];
+    UIViewController *topVC = QMCurrentTopViewController(tab);
+    if (!topVC) {
+        [out appendString:@"  未取到当前页面\n"];
+    } else {
+        [out appendFormat:@"  页面 : %@\n", QMLastTwoComponents(NSStringFromClass(topVC.class))];
+        if (topVC.childViewControllers.count > 0) {
+            NSMutableArray *kids = [NSMutableArray array];
+            for (UIViewController *c in topVC.childViewControllers) {
+                [kids addObject:QMLastTwoComponents(NSStringFromClass(c.class))];
+            }
+            [out appendFormat:@"  子控制器 : %@\n", [kids componentsJoinedByString:@", "]];
+        }
+        NSMutableArray *lines = [NSMutableArray array];
+        int budget = 96;
+        QMDumpTree(topVC.view, 0, 6, lines, &budget);
+        [out appendString:[lines componentsJoinedByString:@""]];
+        if (budget <= 0) {
+            [out appendString:@"  …（已截断，切到另一页再点「重新检测」）\n"];
         }
     }
     [out appendString:@"\n"];
