@@ -2,6 +2,13 @@
 #import "QMTouchEngine.h"
 #import <objc/runtime.h>
 
+@class QMShellView;
+@class QMShellData;
+// 自绘壳层单例，前置声明供点击转发函数（定义在其之前）使用。
+static QMShellView *QMShellOverlay;
+// 当前展示的数据（含锚点），applyData 时同步，供定义在前的所有转发函数读取。
+static QMShellData *QMShellCurrentData;
+
 #pragma mark - 提取到的数据
 
 @interface QMShellData : NSObject
@@ -14,6 +21,16 @@
 // 官方视图引用：点击直接转发到对应卡片；封面用官方视图截图，避免异步图抓不到。
 @property (nonatomic, strong) UIView *avatarView;
 @property (nonatomic, strong) NSArray<UIView *> *tileViews;
+// 入口锚点：页面加载时一次性锚定到官方 view 对象，点击时直接对对象发真实触摸。
+// 不再在点击瞬间搜索关键词/坐标——那是误跳、连跳、点击失效的根源。
+@property (nonatomic, strong) UIView *likeAnchor;
+@property (nonatomic, strong) UIView *recentAnchor;
+@property (nonatomic, strong) UIView *purchasedAnchor;
+@property (nonatomic, strong) UIView *memberAnchor;
+@property (nonatomic, strong) UIView *settingAnchor;
+@property (nonatomic, strong) UIView *newPlaylistAnchor;
+@property (nonatomic, strong) UIView *selfPlaylistAnchor;
+@property (nonatomic, strong) UIView *favPlaylistAnchor;
 @end
 
 @implementation QMShellData
@@ -29,6 +46,16 @@ static QMShellData *QMMergeShellData(QMShellData *fresh, QMShellData *stored) {
     if (!fresh.avatar) fresh.avatar = stored.avatar;
     if (!fresh.avatarView) fresh.avatarView = stored.avatarView;
     if (!fresh.tileViews.count) fresh.tileViews = stored.tileViews;
+    // 锚点是官方 view 对象引用，必须继承：延迟重绘时官方结构可能暂时重建，
+    // 别把已经锚定好的入口擦掉（擦掉后又退回关键词搜索 → 误跳/失效）。
+    if (!fresh.likeAnchor) fresh.likeAnchor = stored.likeAnchor;
+    if (!fresh.recentAnchor) fresh.recentAnchor = stored.recentAnchor;
+    if (!fresh.purchasedAnchor) fresh.purchasedAnchor = stored.purchasedAnchor;
+    if (!fresh.memberAnchor) fresh.memberAnchor = stored.memberAnchor;
+    if (!fresh.settingAnchor) fresh.settingAnchor = stored.settingAnchor;
+    if (!fresh.newPlaylistAnchor) fresh.newPlaylistAnchor = stored.newPlaylistAnchor;
+    if (!fresh.selfPlaylistAnchor) fresh.selfPlaylistAnchor = stored.selfPlaylistAnchor;
+    if (!fresh.favPlaylistAnchor) fresh.favPlaylistAnchor = stored.favPlaylistAnchor;
     if (fresh.covers.count < 3 && stored.covers.count) {
         NSMutableArray *merged = [fresh.covers mutableCopy] ?: [NSMutableArray array];
         for (UIImage *img in stored.covers) {
@@ -166,6 +193,95 @@ static BOOL QMIsNickname(NSString *t) {
         if ([t rangeOfString:b].location != NSNotFound) return NO;
     }
     return YES;
+}
+
+#pragma mark - 入口锚定（一次绑定，点击时零搜索）
+
+// 从 view 向上找最近的一个"可点击"祖先（UIControl 或带手势），最多 6 层。
+// 官方常把点击手势挂在容器上、文字在子 label 上，所以必须上溯才能锚到真正的响应对象。
+static UIView *QMClickableAncestor(UIView *v) {
+    UIView *cur = v;
+    for (int i = 0; cur && i < 6; i++) {
+        if ([cur isKindOfClass:[UIControl class]] || cur.gestureRecognizers.count > 0) return cur;
+        cur = cur.superview;
+    }
+    return nil;
+}
+
+// 在子树里按关键字找 label，返回其可点击祖先（找不到可点击祖先则退化到 label 本身）。
+static UIView *QMAnchorViewByText(UIView *root, NSArray<NSString *> *keywords, CGFloat maxY) {
+    NSMutableArray<UILabel *> *labels = [NSMutableArray array];
+    NSMutableArray<UIImageView *> *images = [NSMutableArray array];
+    QMSubtree(root, labels, images);
+    // 精确匹配优先，其次包含匹配
+    for (NSInteger pass = 0; pass < 2; pass++) {
+        for (UILabel *l in labels) {
+            if (!l.text.length) continue;
+            CGRect f = QMFrameIn(l, root);
+            if (maxY > 0 && f.origin.y > maxY) continue;
+            for (NSString *k in keywords) {
+                BOOL hit = pass == 0 ? [l.text isEqualToString:k]
+                                     : ([l.text rangeOfString:k].location != NSNotFound);
+                if (!hit) continue;
+                UIView *click = QMClickableAncestor(l);
+                return click ?: l;
+            }
+        }
+    }
+    return nil;
+}
+
+// 三张卡片的锚点：直接用已按位置排序的 tileViews，不再依赖文字顺序。
+// 每个 tile 取其自身作为锚点；QMTapOfficialView 会对锚点中心发真实触摸，
+// UIKit hitTest 官方页自己命中卡片，因此顺序正确即可，不会点错到会员中心。
+static void QMAnchorEntrances(QMShellData *data, UIView *root) {
+    // 设置齿轮：锚定官方右上角"菜单"图标。
+    // 关键：显式排除"装扮"类图标（用户点设置误跳装扮中心的根源），
+    // 并用 accessibilityLabel + 类名双重语义判定，不再用硬编码坐标。
+    NSMutableArray<UIView *> *sAll = [NSMutableArray array];
+    NSMutableArray<UILabel *> *sLabels = [NSMutableArray array];
+    NSMutableArray<UIImageView *> *sImages = [NSMutableArray array];
+    QMCollectViews(root, sLabels, sImages, sAll, 0);
+    CGFloat W = root.bounds.size.width;
+    UIView *settingBest = nil;
+    CGFloat settingScore = -CGFLOAT_MAX;
+    for (UIView *v in sAll) {
+        CGRect f = QMFrameIn(v, root);
+        if (f.origin.y > 130 || f.size.width < 16 || f.size.width > 50) continue;
+        if (CGRectGetMidX(f) < W - 75) continue;              // 右上角菜单区
+        BOOL actionable = [v isKindOfClass:[UIControl class]] || v.gestureRecognizers.count > 0;
+        if (!actionable) continue;
+        NSString *cls = NSStringFromClass([v class]) ?: @"";
+        NSString *label = v.accessibilityLabel ?: @"";
+        NSString *sig = [NSString stringWithFormat:@"%@ %@", cls, label];
+        NSString *lower = [sig lowercaseString];
+        // 装扮 / 皮肤 / 主题 = 直接排除，绝不当成设置
+        if ([lower rangeOfString:@"装扮"].location != NSNotFound ||
+            [lower rangeOfString:@"dress"].location != NSNotFound ||
+            [lower rangeOfString:@"skin"].location != NSNotFound ||
+            [lower rangeOfString:@"theme"].location != NSNotFound) continue;
+        CGFloat score = CGRectGetMidX(f);                      // 越靠右越像菜单
+        if ([lower rangeOfString:@"menu"].location != NSNotFound ||
+            [lower rangeOfString:@"more"].location != NSNotFound ||
+            [lower rangeOfString:@"setting"].location != NSNotFound ||
+            [lower rangeOfString:@"菜单"].location != NSNotFound ||
+            [lower rangeOfString:@"设置"].location != NSNotFound ||
+            [lower rangeOfString:@"更多"].location != NSNotFound) score += 2000;
+        if (score > settingScore) { settingScore = score; settingBest = v; }
+    }
+    data.settingAnchor = settingBest;
+
+    NSArray<UIView *> *tiles = data.tileViews ?: @[];
+    if (tiles.count > 0) data.likeAnchor = QMClickableAncestor(tiles[0]) ?: tiles[0];
+    if (tiles.count > 1) data.recentAnchor = QMClickableAncestor(tiles[1]) ?: tiles[1];
+    if (tiles.count > 2) data.purchasedAnchor = QMClickableAncestor(tiles[2]) ?: tiles[2];
+
+    // 会员中心 / 新建歌单 / 自建歌单 / 收藏歌单：按各自专属文案锚定，
+    // 只在页面加载结构完整时做一次；之后点击直接用对象，不再现场搜索。
+    data.memberAnchor = QMAnchorViewByText(root, @[@"会员中心", @"绿钻会员"], 400);
+    data.newPlaylistAnchor = QMAnchorViewByText(root, @[@"新建歌单", @"创建歌单", @"导入歌单", @"+ 新建歌单"], 0);
+    data.selfPlaylistAnchor = QMAnchorViewByText(root, @[@"自建歌单", @"我的歌单"], 0);
+    data.favPlaylistAnchor = QMAnchorViewByText(root, @[@"收藏歌单", @"我喜欢的音乐"], 0);
 }
 
 #pragma mark - 数据提取
@@ -353,6 +469,10 @@ static QMShellData *QMExtractData(UIView *root) {
         for (UILabel *l in tl) if (l.text.length) [tileTexts addObject:l.text];
     }
     data.tileTexts = tileTexts;
+
+    // 一次性锚定所有入口对象。这是稳定性的关键：点击时直接对已锚定对象
+    // 发真实触摸，彻底不依赖"点击瞬间"的关键词搜索和硬编码坐标。
+    QMAnchorEntrances(data, root);
     return data;
 }
 
@@ -606,51 +726,15 @@ static BOOL QMForwardVipTap(void) {
     return NO;
 }
 
-// 设置齿轮：在官方右上角找三条杠/菜单图标，用真实触摸点一次。
-// 旧版伪造手势会把同一图标上的多个 target 全触发 → 先跳装扮中心再跳设置；
-// 真实触摸只命中一个 view、只走一次响应链，从根上消除连跳。
+// 设置齿轮：只对加载时锚定的官方菜单对象发一次真实触摸。
+// 不再用硬编码坐标 (W-35,85) 兜底——那个点正好压在装扮图标上，是"先跳装扮中心"的根源。
+// 锚点为空时宁可不动作（静默跳过），也绝不猜坐标误触，符合"稳定优先"。
 static BOOL QMForwardSettingsTap(void) {
     UIViewController *vc = [QMShell hostViewController];
     if (!vc || !vc.view) return NO;
-    CGFloat W = vc.view.bounds.size.width;
-
-    UIView *overlay = QMFindShellOverlay(vc);
-    BOOL previous = overlay.userInteractionEnabled;
-    overlay.userInteractionEnabled = NO;
-
-    // 收集右上角候选：带 tap 手势或 UIControl、位于顶部右侧的类名含 Menu/More/Setting 的 view
-    NSMutableArray<UIView *> *all = [NSMutableArray array];
-    NSMutableArray<UILabel *> *labels = [NSMutableArray array];
-    NSMutableArray<UIImageView *> *images = [NSMutableArray array];
-    QMCollectViews(vc.view, labels, images, all, 0);
-
-    UIView *best = nil;
-    CGFloat bestScore = -CGFLOAT_MAX;
-    for (UIView *v in all) {
-        CGRect f = QMFrameIn(v, vc.view);
-        if (f.origin.y > 130 || f.size.width < 18 || f.size.width > 60) continue;
-        if (CGRectGetMidX(f) < W - 80) continue;   // 只看右上角区域
-        NSString *cls = NSStringFromClass([v class]);
-        BOOL nameHit = ([cls rangeOfString:@"Menu" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                        [cls rangeOfString:@"More" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                        [cls rangeOfString:@"Setting" options:NSCaseInsensitiveSearch].location != NSNotFound);
-        BOOL actionable = [v isKindOfClass:[UIControl class]] || v.gestureRecognizers.count > 0;
-        if (!nameHit && !actionable) continue;
-        // 越靠右、类名越像"菜单"的得分越高
-        CGFloat score = CGRectGetMidX(f) + (nameHit ? 1000 : 0);
-        if (score > bestScore) { bestScore = score; best = v; }
-    }
-    overlay.userInteractionEnabled = previous;
-
-    if (best && QMTapOfficialView(best, NULL)) return YES;
-    // 兜底：直接点右上角区域里官方 hitTest 命中的最右控件
-    overlay.userInteractionEnabled = NO;
-    UIView *hit = [vc.view hitTest:CGPointMake(W - 35, 85) withEvent:nil];
-    overlay.userInteractionEnabled = previous;
-    if (hit && [NSStringFromClass([hit class]) rangeOfString:@"QMShellView"].location == NSNotFound) {
-        return QMTapOfficialView(hit, NULL);
-    }
-    return NO;
+    UIView *anchor = QMShellCurrentData.settingAnchor;
+    if (!anchor || !anchor.window) return NO;
+    return QMTapOfficialView(anchor, NULL);
 }
 
 #pragma mark - 自绘视图
@@ -722,6 +806,7 @@ static BOOL QMForwardSettingsTap(void) {
 
 - (void)applyData:(QMShellData *)d {
     self.data = d;
+    QMShellCurrentData = d;  // 同步全局，供 cardTapped/settingTapped 读取锚点
     for (UIView *v in [_scroll.subviews copy]) [v removeFromSuperview];
 
     CGFloat W = self.bounds.size.width;
@@ -866,32 +951,52 @@ static BOOL QMForwardSettingsTap(void) {
     _scroll.contentSize = CGSizeMake(W, y);
 }
 
+// 对已锚定的官方对象发真实触摸；锚点必须仍在窗口里，失效就静默跳过。
+static BOOL QMTapAnchor(UIView *anchor) {
+    if (!anchor || !anchor.window) return NO;
+    return QMTapOfficialView(anchor, NULL);
+}
+
 - (void)cardTapped:(UIButton *)sender {
-    NSArray<UIView *> *tiles = self.data.tileViews;
+    QMShellData *d = self.data;
+    NSArray<UIView *> *tiles = d.tileViews;
+    BOOL done = NO;
     switch (sender.tag) {
-        case 1:  // 喜欢：优先直接点官方第一张卡片
-            if (!QMForwardTapToTile(tiles, 0)) QMForwardTapToKeywords(@[@"我喜欢的音乐", @"喜欢的音乐", @"喜欢"]);
+        case 1:  // 喜欢
+            done = QMTapAnchor(d.likeAnchor);
+            if (!done) done = QMForwardTapToTile(tiles, 0);
+            if (!done) done = QMForwardTapToKeywords(@[@"我喜欢的音乐", @"喜欢的音乐"]);
             break;
-        case 2:
-            if (!QMForwardTapToTile(tiles, 1)) QMForwardTapToKeywords(@[@"最近播放", @"最近"]);
+        case 2:  // 最近
+            done = QMTapAnchor(d.recentAnchor);
+            if (!done) done = QMForwardTapToTile(tiles, 1);
+            if (!done) done = QMForwardTapToKeywords(@[@"最近播放"]);
             break;
-        case 3:
-            if (!QMForwardTapToTile(tiles, 2)) QMForwardTapToKeywords(@[@"已购买", @"已购"]);
+        case 3:  // 已购
+            done = QMTapAnchor(d.purchasedAnchor);
+            if (!done) done = QMForwardTapToTile(tiles, 2);
+            if (!done) done = QMForwardTapToKeywords(@[@"已购买", @"已购"]);
             break;
-        case 4:
-            if (!QMForwardTapToKeywords(@[@"会员中心", @"绿钻会员", @"开通会员"])) QMForwardVipTap();
+        case 4:  // 会员中心
+            done = QMTapAnchor(d.memberAnchor);
+            if (!done) done = QMForwardTapToKeywords(@[@"会员中心", @"绿钻会员"]);
+            if (!done) done = QMForwardVipTap();
             break;
-        case 5:
-            QMForwardTapToKeywords(@[@"新建歌单", @"创建歌单", @"导入歌单"]);
+        case 5:  // 新建歌单
+            done = QMTapAnchor(d.newPlaylistAnchor);
+            if (!done) done = QMForwardTapToKeywords(@[@"新建歌单", @"创建歌单"]);
             break;
         case 6:  // 自建歌单
-            if (!QMForwardTapToKeywords(@[@"自建歌单"])) QMForwardTapToTile(tiles, 3);
+            done = QMTapAnchor(d.selfPlaylistAnchor);
+            if (!done) done = QMForwardTapToKeywords(@[@"自建歌单", @"我的歌单"]);
             break;
         case 7:  // 收藏歌单
-            if (!QMForwardTapToKeywords(@[@"收藏歌单"])) QMForwardTapToTile(tiles, 4);
+            done = QMTapAnchor(d.favPlaylistAnchor);
+            if (!done) done = QMForwardTapToKeywords(@[@"收藏歌单", @"我喜欢的音乐"]);
             break;
         default: break;
     }
+    (void)done;
 }
 
 - (void)settingTapped {
@@ -905,7 +1010,6 @@ static BOOL QMForwardSettingsTap(void) {
 
 static NSMutableSet<NSString *> *QMHookedShellClasses;
 static NSMutableDictionary<NSString *, NSValue *> *QMOrigViewDidAppear;
-static QMShellView *QMShellOverlay;
 static __weak UIViewController *QMShellHostVC;
 static BOOL QMShellInstalled = NO;
 
@@ -913,7 +1017,7 @@ static void QMAttachShell(UIViewController *vc) {
     if (!vc || !vc.isViewLoaded) return;
     if (QMShellOverlay && QMShellOverlay.superview == vc.view) return;
 
-    QMShellData *data = QMMergeShellData(QMExtractData(vc.view), QMShellOverlay.data);
+    QMShellData *data = QMMergeShellData(QMExtractData(vc.view), QMShellCurrentData);
 
     if (!QMShellOverlay) {
         QMShellOverlay = [[QMShellView alloc] initWithFrame:vc.view.bounds];
@@ -972,16 +1076,31 @@ static void QMMyViewDidAppearHook(id self, SEL _cmd, BOOL animated) {
     QMHookedShellClasses = [NSMutableSet set];
     QMOrigViewDidAppear = [NSMutableDictionary dictionary];
 
+    SEL sel = @selector(viewDidAppear:);
+    const char *types = "v@:@";
     for (NSString *name in names) {
         Class cls = NSClassFromString(name);
-        if (!cls) continue;
-        SEL sel = @selector(viewDidAppear:);
-        Method m = class_getInstanceMethod(cls, sel);
-        if (!m) continue;
-        IMP orig = method_getImplementation(m);
-        QMOrigViewDidAppear[name] = [NSValue valueWithPointer:orig];
-        // method_setImplementation 保留原类型编码，避免 hook 类型错误
-        method_setImplementation(m, (IMP)QMMyViewDidAppearHook);
+        if (!cls) continue;  // 目标类不存在 → 静默跳过，官方改版也不会崩
+
+        // 稳定性关键：class_getInstanceMethod 会沿继承链返回父类实现。
+        // 若目标类没有自己覆写 viewDidAppear:，直接 method_setImplementation
+        // 会改掉 UIViewController 的实现，造成全局污染。
+        // 正确做法：先 class_addMethod 给它加一个专属实现（成功=原本没有），
+        // 原来的 IMP 用 class_getMethodImplementation(superclass) 兜底。
+        Method inherited = class_getInstanceMethod(cls, sel);
+        if (!inherited) continue;
+        IMP orig = method_getImplementation(inherited);
+        BOOL added = class_addMethod(cls, sel, (IMP)QMMyViewDidAppearHook, method_getTypeEncoding(inherited));
+        if (added) {
+            // 原本继承父类实现：新增的 hook 已就位，原 IMP 就是继承来的那个
+            QMOrigViewDidAppear[name] = [NSValue valueWithPointer:orig];
+        } else {
+            // 类自己已实现：安全替换它自己的 Method，不影响父类
+            Method own = class_getInstanceMethod(cls, sel);
+            QMOrigViewDidAppear[name] = [NSValue valueWithPointer:method_getImplementation(own)];
+            method_setImplementation(own, (IMP)QMMyViewDidAppearHook);
+        }
+        (void)types;
         [QMHookedShellClasses addObject:name];
     }
 
@@ -1015,7 +1134,7 @@ static void QMMyViewDidAppearHook(id self, SEL _cmd, BOOL animated) {
         QMAttachShell(vc);
         return;
     }
-    QMShellData *data = QMMergeShellData(QMExtractData(vc.view), QMShellOverlay.data);
+    QMShellData *data = QMMergeShellData(QMExtractData(vc.view), QMShellCurrentData);
     [QMShellOverlay applyData:data];
 }
 
@@ -1031,7 +1150,7 @@ static void QMMyViewDidAppearHook(id self, SEL _cmd, BOOL animated) {
 + (NSString *)debugDescriptionOfMyPage {
     UIViewController *vc = [QMShell hostViewController];
     if (!vc) return @"（尚未进入「我的」页）";
-    QMShellData *d = QMMergeShellData(QMExtractData(vc.view), QMShellOverlay.data);
+    QMShellData *d = QMMergeShellData(QMExtractData(vc.view), QMShellCurrentData);
     NSMutableString *s = [NSMutableString string];
     [s appendFormat:@"昵称: %@\n", d.nickname ?: @"-"];
     [s appendFormat:@"VIP : %@\n", d.vipText ?: @"-"];
@@ -1039,6 +1158,25 @@ static void QMMyViewDidAppearHook(id self, SEL _cmd, BOOL animated) {
     [s appendFormat:@"封面: %lu 张\n", (unsigned long)d.covers.count];
     [s appendFormat:@"Tile 文字: %@\n", [d.tileTexts componentsJoinedByString:@" | "]];
     [s appendFormat:@"全部文字(前40): %@\n", [[d.allTexts subarrayWithRange:NSMakeRange(0, MIN(40, d.allTexts.count))] componentsJoinedByString:@" | "]];
+
+    // 锚点命中情况：下次若某入口点不动/跳错，看这里就知道锚到了哪个官方对象。
+    [s appendFormat:@"\n【入口锚点 · ✓=已锚定 ✗=未锚定】\n"];
+    NSDictionary<NSString *, UIView *> *anchors = @{
+        @"喜欢": d.likeAnchor ?: [NSNull null], @"最近": d.recentAnchor ?: [NSNull null],
+        @"已购": d.purchasedAnchor ?: [NSNull null], @"会员中心": d.memberAnchor ?: [NSNull null],
+        @"设置": d.settingAnchor ?: [NSNull null], @"新建歌单": d.newPlaylistAnchor ?: [NSNull null],
+        @"自建歌单": d.selfPlaylistAnchor ?: [NSNull null], @"收藏歌单": d.favPlaylistAnchor ?: [NSNull null],
+    };
+    for (NSString *k in @[@"喜欢", @"最近", @"已购", @"会员中心", @"设置", @"新建歌单", @"自建歌单", @"收藏歌单"]) {
+        UIView *a = anchors[k];
+        if ([a isKindOfClass:[UIView class]]) {
+            CGRect af = QMFrameIn(a, vc.view);
+            [s appendFormat:@"  ✓ %@ → %@ | %.0f,%.0f %.0fx%.0f\n", k, NSStringFromClass([a class]),
+                af.origin.x, af.origin.y, af.size.width, af.size.height];
+        } else {
+            [s appendFormat:@"  ✗ %@ → 未锚定\n", k];
+        }
+    }
 
     // 详细图像清单：类名 / frame / 图片尺寸 / 是否 template（用于精确校准封面和头像）
     NSMutableArray<UILabel *> *labels = [NSMutableArray array];
