@@ -1,4 +1,5 @@
 #import "QMReport.h"
+#import "QMShell.h"
 #import <objc/runtime.h>
 #import <mach-o/dyld.h>
 
@@ -189,7 +190,12 @@ NSString *QMReportBuildText(void) {
     NSString *bundleId = info[@"CFBundleIdentifier"] ?: [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
     NSString *name = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"] ?: @"?";
 
-    [out appendString:@"QMDeclutter v0.1 · 界面诊断\n"];
+    // ---- 自绘壳层提取到的数据 ----
+    [out appendString:@"【我的页 · 自绘壳层数据】\n"];
+    [out appendFormat:@"  %@\n", [QMShell debugDescriptionOfMyPage]];
+    [out appendString:@"\n"];
+
+    [out appendString:@"QMDeclutter v0.4 · 界面诊断\n"];
     [out appendString:@"============================\n"];
     [out appendFormat:@"App      : %@\n", name];
     [out appendFormat:@"版本     : %@\n", QMAppVersionString()];

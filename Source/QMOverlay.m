@@ -1,6 +1,7 @@
 #import "QMOverlay.h"
 #import "QMReport.h"
 #import "QMRules.h"
+#import "QMShell.h"
 #import <UIKit/UIKit.h>
 
 static const CGFloat kBallSize = 44;
@@ -183,7 +184,7 @@ static const CGFloat kEdgeMargin = 8;
     panel.hidden = YES;
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14, 10, kPanelWidth - 28, 20)];
-    title.text = @"QQ音乐界面净化 · v0.3.1";
+    title.text = @"QQ音乐界面净化 · v0.4 自绘";
     title.textColor = [UIColor whiteColor];
     title.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
     [panel addSubview:title];
@@ -306,6 +307,7 @@ static const CGFloat kEdgeMargin = 8;
 - (void)refreshTapped {
     [self refreshReport];
     [self.boardList.tableView reloadData];
+    [QMShell refresh];
 }
 
 - (void)ballTapped {
