@@ -23,7 +23,9 @@ typedef NS_ENUM(NSInteger, QMAction) {
 
 // 采集到的一个板块（cell 类型）
 @interface QMDiscoveredCell : NSObject
-@property (nonatomic, copy) NSString *className;   // 完整类名
+@property (nonatomic, copy) NSString *className;   // cell 类名
+@property (nonatomic, copy) NSString *feature;     // 内部特征类名（区分同类的不同板块）
+@property (nonatomic, copy) NSString *key;         // 白名单键（feature 优先，否则 className）
 @property (nonatomic, copy) NSString *sampleText;  // 示例文字，便于识别
 @property (nonatomic, assign) NSUInteger count;
 @end
@@ -45,7 +47,7 @@ typedef NS_ENUM(NSInteger, QMAction) {
 - (BOOL)cellAllowed:(NSString *)cls;                    // 是否在白名单（含子类匹配）
 - (void)setCellClass:(NSString *)cls allowed:(BOOL)allowed;
 - (NSArray<QMDiscoveredCell *> *)discoveredCells;
-- (void)recordCellClass:(NSString *)cls text:(NSString *)text;  // hook 里采集，去重
+- (void)recordCellClass:(NSString *)cls feature:(NSString *)feature text:(NSString *)text;  // hook 里采集，去重
 - (void)selectAllDiscovered;
 - (void)clearWhitelist;
 

@@ -96,12 +96,13 @@ static const CGFloat kEdgeMargin = 8;
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     QMBoardCell *cell = [tv dequeueReusableCellWithIdentifier:@"board" forIndexPath:ip];
     QMDiscoveredCell *item = [QMRules shared].discoveredCells[ip.row];
-    cell.nameLabel.text = [item.className stringByReplacingOccurrencesOfString:@"QM" withString:@""];
+    NSString *shown = item.feature.length ? item.feature : item.className;
+    cell.nameLabel.text = [shown stringByReplacingOccurrencesOfString:@"QM" withString:@""];
     cell.detailLabel.text = item.sampleText.length
         ? [NSString stringWithFormat:@"%@ · ×%lu", item.sampleText, (unsigned long)item.count]
         : [NSString stringWithFormat:@"×%lu", (unsigned long)item.count];
     cell.sw.tag = ip.row;
-    cell.sw.on = [[QMRules shared] cellAllowed:item.className];
+    cell.sw.on = [[QMRules shared] cellAllowed:item.key];
     [cell.sw removeTarget:nil action:NULL forControlEvents:UIControlEventValueChanged];
     [cell.sw addTarget:self.switchTarget action:@selector(boardSwitchChanged:) forControlEvents:UIControlEventValueChanged];
     return cell;
@@ -256,7 +257,7 @@ static const CGFloat kEdgeMargin = 8;
     NSArray *items = [QMRules shared].discoveredCells;
     if (sw.tag >= (NSInteger)items.count) return;
     QMDiscoveredCell *item = items[sw.tag];
-    [[QMRules shared] setCellClass:item.className allowed:sw.on];
+    [[QMRules shared] setCellClass:item.key allowed:sw.on];
     // 刷新立即生效：待用户切页/滚动时 hook 会重新计算高度
 }
 

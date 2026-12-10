@@ -80,6 +80,30 @@ static NSString *QMFindTextInView(UIView *v, int depth) {
 @implementation QMDiscoveredCell
 @end
 
+// 从 cell 内部找一个有辨识度的特征类名，用来区分"同一个 cell 类承载不同板块"的情况。
+// 例如「我的」页 ChannelMyMusicRecommendScrollTileCell 既承载"大家都爱听"又承载"最近播放"，
+// 靠内部 QMMyMusicV21RecentPlaySongView / ChannelMyMusicRecommendActionView 才能区分。
+static NSString *QMFeatureInView(UIView *v, int depth) {
+    if (!v || depth > 5) return nil;
+    NSString *cls = NSStringFromClass([v class]);
+    // 命中这些前缀且不是通用容器，就当作特征
+    BOOL prefix = [cls hasPrefix:@"QM"] || [cls hasPrefix:@"Channel"];
+    BOOL generic = [cls isEqualToString:@"QMPointInsideScrollView"] ||
+                   [cls containsString:@"ContentView"] ||
+                   [cls containsString:@"BgImageView"] ||
+                   [cls isEqualToString:@"QMTableView"];
+    if (prefix && !generic && cls.length > 6) return cls;
+    for (UIView *sub in v.subviews) {
+        NSString *f = QMFeatureInView(sub, depth + 1);
+        if (f) return f;
+    }
+    return nil;
+}
+
+static NSString *QMKeyForCell(NSString *cls, NSString *feature) {
+    return feature.length ? feature : cls;
+}
+
 #pragma mark - 固定区域规则（黑名单）
 
 static NSArray<NSDictionary *> *QMDefaultRuleDicts(void) {
@@ -130,9 +154,11 @@ static NSArray<NSDictionary *> *QMDefaultRuleDicts(void) {
             if ([obj isKindOfClass:[NSDictionary class]]) [arr addObject:[QMRule ruleWithDict:obj]];
         }
         _rules = arr;
-        // 白名单
+        // 白名单：首次装留空 = 不过滤（绝不误伤），采集后由用户自己勾选。
+        // 白名单为空时 cellAllowed 恒返回 YES，页面保持原样，直到用户第一次选择。
         NSArray *wl = [d arrayForKey:kQMWhitelistKey];
-        _whitelist = [NSMutableArray arrayWithArray:(wl ?: @[])];
+        if (!wl) wl = @[];
+        _whitelist = [NSMutableArray arrayWithArray:wl];
         // 采集记录
         NSArray *disc = [d arrayForKey:kQMDiscoveredKey];
         _discovered = [NSMutableArray arrayWithArray:(disc ?: @[])];
@@ -212,6 +238,8 @@ static NSArray<NSDictionary *> *QMDefaultRuleDicts(void) {
     for (NSDictionary *d in self.discovered) {
         QMDiscoveredCell *c = [QMDiscoveredCell new];
         c.className  = d[@"class"] ?: @"";
+        c.feature    = d[@"feature"] ?: @"";
+        c.key        = d[@"key"] ?: QMKeyForCell(c.className, c.feature);
         c.sampleText = d[@"text"] ?: @"";
         c.count      = [d[@"count"] unsignedIntegerValue];
         [out addObject:c];
@@ -219,13 +247,14 @@ static NSArray<NSDictionary *> *QMDefaultRuleDicts(void) {
     return out;
 }
 
-- (void)recordCellClass:(NSString *)cls text:(NSString *)text {
+- (void)recordCellClass:(NSString *)cls feature:(NSString *)feature text:(NSString *)text {
     if (!cls.length) return;
-    // 忽略系统裸 cell 和容器，这些没有识别意义
     if ([cls isEqualToString:@"UITableViewCell"]) return;
+    NSString *key = QMKeyForCell(cls, feature);
     for (NSInteger i = 0; i < (NSInteger)self.discovered.count; i++) {
         NSMutableDictionary *d = [self.discovered[i] mutableCopy];
-        if ([d[@"class"] isEqualToString:cls]) {
+        // 用 key（特征优先）去重，同一个板块的不同 cell 聚合
+        if ([[d[@"key"] ?: d[@"class"] description] isEqualToString:key]) {
             d[@"count"] = @([d[@"count"] unsignedIntegerValue] + 1);
             if (text.length && ![d[@"text"] length]) d[@"text"] = text;
             self.discovered[i] = d;
@@ -233,14 +262,15 @@ static NSArray<NSDictionary *> *QMDefaultRuleDicts(void) {
             return;
         }
     }
-    [self.discovered addObject:@{ @"class": cls, @"text": text ?: @"", @"count": @1 }];
+    [self.discovered addObject:@{ @"class": cls, @"feature": feature ?: @"",
+                                  @"key": key, @"text": text ?: @"", @"count": @1 }];
     [self saveDiscovered];
 }
 
 - (void)selectAllDiscovered {
     for (NSDictionary *d in self.discovered) {
-        NSString *cls = d[@"class"];
-        if (cls.length && ![self.whitelist containsObject:cls]) [self.whitelist addObject:cls];
+        NSString *key = d[@"key"] ?: d[@"class"];
+        if (key.length && ![self.whitelist containsObject:key]) [self.whitelist addObject:key];
     }
     [self saveWhitelist];
 }
@@ -307,13 +337,15 @@ static CGFloat QMHeightHook(id self, SEL _cmd, UITableView *tv, NSIndexPath *ip)
         if ([ds respondsToSelector:@selector(tableView:cellForRowAtIndexPath:)]) {
             UITableViewCell *cell = [ds tableView:tv cellForRowAtIndexPath:ip];
             NSString *cls = NSStringFromClass([cell class]);
+            NSString *feature = QMFeatureInView(cell.contentView, 0);
             NSString *text = QMFindTextInView(cell.contentView, 0);
+            NSString *key = QMKeyForCell(cls, feature);
             // 采集板块（仅 QQ音乐自己的 cell）
             if ([cls hasPrefix:@"QM"] || [cls hasPrefix:@"Channel"]) {
-                [rules recordCellClass:cls text:text];
+                [rules recordCellClass:cls feature:feature text:text];
             }
-            // 白名单模式：不在白名单 → 压缩高度
-            if (rules.whitelistMode && ![rules cellAllowed:cls]) {
+            // 白名单模式：key（特征优先）不在白名单 → 压缩高度
+            if (rules.whitelistMode && ![rules cellAllowed:key]) {
                 return 0.01;
             }
         }
