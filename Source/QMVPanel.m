@@ -17,7 +17,19 @@ void QMVWriteDiag(NSString *msg) {
     NSDateFormatter *df = [[NSDateFormatter alloc] init];
     df.dateFormat = @"HH:mm:ss";
     NSString *line = [NSString stringWithFormat:@"[%@] %@\n", [df stringFromDate:[NSDate date]], msg];
+    // 剪贴板兜底：用户打开任意输入框长按粘贴即可看到诊断，不必去找 App 沙盒目录。
+    @try {
+        UIPasteboard *pb = [UIPasteboard generalPasteboard];
+        NSString *prev = pb.string ?: @"";
+        if ([prev rangeOfString:@"QMVersionSpoof DIAG"].location == NSNotFound) {
+            prev = @"QMVersionSpoof DIAG =====";
+        }
+        pb.string = [prev stringByAppendingFormat:@"\n%@", line];
+    } @catch (NSException *e) { /* 剪贴板失败不影响功能 */ }
+
     NSArray *paths = @[
+        @"/tmp/qmvspoof_diag.log",
+        @"/private/tmp/qmvspoof_diag.log",
         [NSTemporaryDirectory() stringByAppendingPathComponent:@"qmvspoof_diag.log"],
         [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/qmvspoof_diag.log"]
     ];
