@@ -15,6 +15,25 @@
 @implementation QMShellData
 @end
 
+// 异步图片经常在第一次提取时还没到位。重绘时用旧数据补齐缺失项，
+// 避免后一次提取把已经抓到的头像/封面又擦成灰色占位。
+static QMShellData *QMMergeShellData(QMShellData *fresh, QMShellData *stored) {
+    if (!fresh) return stored;
+    if (!stored) return fresh;
+    if (!fresh.nickname.length) fresh.nickname = stored.nickname;
+    if (!fresh.vipText.length) fresh.vipText = stored.vipText;
+    if (!fresh.avatar) fresh.avatar = stored.avatar;
+    if (fresh.covers.count < 3 && stored.covers.count) {
+        NSMutableArray *merged = [fresh.covers mutableCopy] ?: [NSMutableArray array];
+        for (UIImage *img in stored.covers) {
+            if (merged.count >= 3) break;
+            if (![merged containsObject:img]) [merged addObject:img];
+        }
+        fresh.covers = merged;
+    }
+    return fresh;
+}
+
 #pragma mark - 通用视图收集
 
 static void QMCollectViews(UIView *v,
@@ -34,7 +53,12 @@ static void QMCollectViews(UIView *v,
     }
     if ([v isKindOfClass:[UIImageView class]]) {
         UIImageView *iv = (UIImageView *)v;
-        if (iv.image) [images addObject:iv];
+        // 不能只收 iv.image 非空的：QQ音乐的头像/封面大量用 layer.contents 或
+        // YYAnimatedImageView.currentFrame 显示，image 属性本身是 nil。
+        // 全部收进来，后面用 QMVisibleImage 统一取真正显示的图。
+        if (!iv.hidden && iv.alpha > 0.01 && CGRectGetWidth(iv.bounds) > 1 && CGRectGetHeight(iv.bounds) > 1) {
+            [images addObject:iv];
+        }
     }
     for (UIView *sub in v.subviews) QMCollectViews(sub, labels, images, all, depth + 1);
 }
@@ -160,54 +184,70 @@ static QMShellData *QMExtractData(UIView *root) {
         }
     }
 
-    // ---- 头像：优先 UIImageViewWithKeyInfo（QQ音乐专用头像控件），左上角用户卡内 ----
+    // ---- 头像：用户卡左侧，WithKeyInfo / QMSDWebImageView 优先 ----
     UIImageView *avatar = nil;
     CGFloat bestScore = -CGFLOAT_MAX;
     for (UIImageView *iv in images) {
         if (QMTemplateImage(iv)) continue;
         CGRect f = QMFrameIn(iv, root);
-        if (f.origin.x > 90 || f.origin.y < 120 || f.origin.y > 220) continue;  // 用户卡头像区
-        if (f.size.width < 40 || f.size.width > 120) continue;
+        if (f.origin.x > 100 || f.origin.y < 110 || f.origin.y > 230) continue;
+        if (f.size.width < 36 || f.size.width > 120) continue;
         UIImage *img = QMVisibleImage(iv);
+        if (!img) continue;
         CGSize s = img.size;
         if (s.width < 40 || s.height < 40) continue;
         if (s.width / s.height < 0.75 || s.width / s.height > 1.33) continue;
         NSString *cls = NSStringFromClass([iv class]);
-        // 头像控件加权最高，其次是画面里排在前面的（QQ企鹅那张）
         CGFloat score = ([cls rangeOfString:@"WithKeyInfo"].location != NSNotFound ? 1000 : 0)
+                      + ([cls rangeOfString:@"WebImageView"].location != NSNotFound ? 800 : 0)
                       + 120 - f.origin.x - f.origin.y * 0.05;
         if (score > bestScore) { bestScore = score; avatar = iv; }
     }
     data.avatar = QMVisibleImage(avatar);
 
-    // ---- 封面：优先 QQ音乐专用封面控件 UIImageViewWithKeyInfo，位置在 tile 区 (y 140~260) ----
-    // 诊断确认：真封面是 UIImageViewWithKeyInfo（150x150 / 300x300 / 600x600），
-    // 普通 UIImageView 里的黑心/黑包是 tab 图标，绝不能当封面。
-    NSMutableArray<UIImageView *> *coverCands = [NSMutableArray array];
-    for (UIImageView *iv in images) {
-        if (QMTemplateImage(iv)) continue;
-        NSString *cls = NSStringFromClass([iv class]);
-        BOOL isKey = [cls rangeOfString:@"WithKeyInfo"].location != NSNotFound;
-        CGRect f = QMFrameIn(iv, root);
-        if (f.origin.y < 130 || f.origin.y > 280) continue;             // tile 区
-        if (f.size.width < 40) continue;
-        UIImage *img = QMVisibleImage(iv);
-        CGSize s = img.size;
-        if (s.width < 60 || s.height < 60) continue;
-        if (s.width / s.height < 0.7 || s.width / s.height > 1.4) continue;
-        // 只收 WithKeyInfo；若该类太少再退而求其次收普通大图
-        if (isKey || coverCands.count < 1) [coverCands addObject:iv];
+    // ---- 封面 ----
+    // 诊断确认：官方三张卡片的封面是 tile 区 y≈165 处、宽高约 90 的方图；
+    // 头像虽然也在 y≈162，但只有 50 宽，用 70 的宽度门槛即可排除。
+    // 另外优先从 RecentPlay / CardTile / NicheSongList 容器里取，
+    // 这些容器即使在屏幕外也能拿到已加载的封面。
+    NSMutableArray<UIImageView *> *priority = [NSMutableArray array];
+    NSMutableArray<UIView *> *containers = [NSMutableArray array];
+    for (NSString *frag in @[@"RecentPlay", @"CardTile", @"NicheSongList", @"SongListCard"]) {
+        [containers addObjectsFromArray:QMFindAll(all, frag)];
     }
-    // 若 WithKeyInfo 不足 3 张，补充 tile 区其他大图
-    if (coverCands.count < 3) {
-        for (UIImageView *iv in images) {
-            if ([coverCands containsObject:iv] || QMTemplateImage(iv)) continue;
-            CGRect f = QMFrameIn(iv, root);
-            if (f.origin.y < 130 || f.origin.y > 280 || f.size.width < 60) continue;
+    for (UIView *box in containers) {
+        NSMutableArray<UILabel *> *tl = [NSMutableArray array];
+        NSMutableArray<UIImageView *> *ti = [NSMutableArray array];
+        QMSubtree(box, tl, ti);
+        for (UIImageView *iv in ti) {
+            if ([priority containsObject:iv] || QMTemplateImage(iv)) continue;
             UIImage *img = QMVisibleImage(iv);
-            if (img.size.width < 80) continue;
+            if (!img || img.size.width < 80 || img.size.height < 80) continue;
+            CGFloat ratio = img.size.width / img.size.height;
+            if (ratio < 0.7 || ratio > 1.4) continue;
+            [priority addObject:iv];
+        }
+    }
+
+    NSMutableArray<UIImageView *> *coverCands = [NSMutableArray array];
+    if (priority.count >= 3) {
+        [coverCands addObjectsFromArray:priority];
+    } else {
+        CGFloat pageW = root.bounds.size.width;
+        for (UIImageView *iv in images) {
+            if (QMTemplateImage(iv)) continue;
+            CGRect f = QMFrameIn(iv, root);
+            if (f.origin.y < 140 || f.origin.y > 260) continue;
+            if (f.size.width < 70 || f.size.height < 70) continue;   // 排除 50x50 头像
+            if (f.size.width > pageW * 0.6) continue;                // 排除整卡背景图
+            UIImage *img = QMVisibleImage(iv);
+            if (!img || img.size.width < 80 || img.size.height < 80) continue;
+            CGFloat ratio = img.size.width / img.size.height;
+            if (ratio < 0.7 || ratio > 1.4) continue;
             [coverCands addObject:iv];
-            if (coverCands.count >= 3) break;
+        }
+        for (UIImageView *iv in priority) {
+            if (![coverCands containsObject:iv]) [coverCands addObject:iv];
         }
     }
     [coverCands sortUsingComparator:^NSComparisonResult(UIImageView *a, UIImageView *b) {
@@ -245,93 +285,214 @@ static id QMTryValue(id obj, NSString *key) {
     @try { return [obj valueForKey:key]; } @catch (__unused NSException *e) { return nil; }
 }
 
-// 触发一个 view 上所有可点击动作：UIControl + 手势。
-// UIGestureRecognizer 的 target 存在私有 _targets 数组里（公开 target 属性通常为 nil），
-// 用连点器项目验证过的写法：KVC 取 _targets -> _target/_action -> sendAction:to:from:。
-// 全程 @try 保护，设手势 state 前后还原，避免破坏官方状态机。
+// 按 selector 的真实参数个数调用，避免 sendAction:to:from:forEvent: 在
+// 1 参 / 2 参私有 action 上因 event 为 nil 或参数不匹配而崩溃。
+static NSUInteger QMSendAction(id target, SEL sel, id sender, UIEvent *event) {
+    if (!target || !sel || ![target respondsToSelector:sel]) return 0;
+    NSMethodSignature *sig = [target methodSignatureForSelector:sel];
+    if (!sig || sig.numberOfArguments < 2 || sig.numberOfArguments > 4) return 0;
+    NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+    [inv setTarget:target];
+    [inv setSelector:sel];
+    if (sig.numberOfArguments >= 3) {
+        id arg = sender;
+        [inv setArgument:&arg atIndex:2];
+    }
+    if (sig.numberOfArguments >= 4) {
+        id arg = event;
+        [inv setArgument:&arg atIndex:3];
+    }
+    @try { [inv invoke]; return 1; }
+    @catch (__unused NSException *e) { return 0; }
+}
+
+// iOS 15/16 手势 target 存储位置不一致，两个 key 都试。
+static NSArray *QMGestureEntries(UIGestureRecognizer *g) {
+    for (NSString *key in @[@"_targets", @"_targetActions"]) {
+        id v = QMTryValue(g, key);
+        if ([v isKindOfClass:[NSArray class]] && [(NSArray *)v count]) return (NSArray *)v;
+    }
+    return @[];
+}
+
+static NSString *QMEntrySelectorName(id entry) {
+    id a = QMTryValue(entry, @"_action") ?: QMTryValue(entry, @"action");
+    if ([a isKindOfClass:[NSString class]]) return (NSString *)a;
+    if ([a isKindOfClass:[NSValue class]]) {
+        SEL sel = (SEL)[(NSValue *)a pointerValue];
+        return sel ? NSStringFromSelector(sel) : nil;
+    }
+    return nil;
+}
+
+static NSUInteger QMInvokeGesture(UIGestureRecognizer *g) {
+    if (!g.enabled) return 0;
+    // 只模拟 tap 类手势；pan / longPress 的 action 常依赖真实 touch 状态，强行触发容易崩。
+    NSString *gcls = [NSStringFromClass([g class]) lowercaseString];
+    if (![g isKindOfClass:[UITapGestureRecognizer class]] &&
+        [gcls rangeOfString:@"tap"].location == NSNotFound) return 0;
+    NSArray *entries = QMGestureEntries(g);
+    if (!entries.count) return 0;
+    NSInteger prev = g.state;
+    @try { [g setValue:@(UIGestureRecognizerStateRecognized) forKey:@"state"]; } @catch (__unused NSException *e) {}
+    NSUInteger fired = 0;
+    for (id entry in entries) {
+        id target = QMTryValue(entry, @"_target") ?: QMTryValue(entry, @"target");
+        NSString *name = QMEntrySelectorName(entry);
+        if (!target || !name.length) continue;
+        fired += QMSendAction(target, NSSelectorFromString(name), g, nil);
+    }
+    @try { [g setValue:@(prev) forKey:@"state"]; } @catch (__unused NSException *e) {}
+    return fired;
+}
+
+// 很多 tile / cell 的点击走 tableView:didSelectRowAtIndexPath: 或
+// collectionView:didSelectItemAtIndexPath:，没有 UIControl 也没有手势 target。
+static BOOL QMInvokeCellSelection(UIView *v) {
+    UIView *cell = nil;
+    for (UIView *cur = v; cur && !cell; cur = cur.superview) {
+        if ([cur isKindOfClass:[UITableViewCell class]] || [cur isKindOfClass:[UICollectionViewCell class]]) cell = cur;
+    }
+    if (!cell) return NO;
+    for (UIView *ancestor = cell.superview; ancestor; ancestor = ancestor.superview) {
+        if ([ancestor isKindOfClass:[UITableView class]] && [cell isKindOfClass:[UITableViewCell class]]) {
+            UITableView *table = (UITableView *)ancestor;
+            NSIndexPath *path = [table indexPathForCell:(UITableViewCell *)cell];
+            if (!path || !table.allowsSelection) return NO;
+            id<UITableViewDelegate> delegate = table.delegate;
+            if ([delegate respondsToSelector:@selector(tableView:shouldSelectRowAtIndexPath:)] &&
+                ![delegate tableView:table shouldSelectRowAtIndexPath:path]) return NO;
+            [table selectRowAtIndexPath:path animated:NO scrollPosition:UITableViewScrollPositionNone];
+            if ([delegate respondsToSelector:@selector(tableView:didSelectRowAtIndexPath:)]) {
+                [delegate tableView:table didSelectRowAtIndexPath:path];
+                return YES;
+            }
+        }
+        if ([ancestor isKindOfClass:[UICollectionView class]] && [cell isKindOfClass:[UICollectionViewCell class]]) {
+            UICollectionView *collection = (UICollectionView *)ancestor;
+            NSIndexPath *path = [collection indexPathForCell:(UICollectionViewCell *)cell];
+            if (!path || !collection.allowsSelection) return NO;
+            id<UICollectionViewDelegate> delegate = collection.delegate;
+            if ([delegate respondsToSelector:@selector(collectionView:shouldSelectItemAtIndexPath:)] &&
+                ![delegate collectionView:collection shouldSelectItemAtIndexPath:path]) return NO;
+            [collection selectItemAtIndexPath:path animated:NO scrollPosition:UICollectionViewScrollPositionNone];
+            if ([delegate respondsToSelector:@selector(collectionView:didSelectItemAtIndexPath:)]) {
+                [delegate collectionView:collection didSelectItemAtIndexPath:path];
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+// 触发一个官方 view 上的动作：UIControl -> 手势 -> cell 代理。
 static NSUInteger QMInvokeViewActions(UIView *v) {
     NSUInteger fired = 0;
     if ([v isKindOfClass:[UIControl class]]) {
         UIControl *c = (UIControl *)v;
-        if (c.enabled) {
+        if (c.enabled && c.allTargets.count) {
             @try { [c sendActionsForControlEvents:UIControlEventTouchUpInside]; fired++; }
             @catch (__unused NSException *e) {}
         }
     }
     for (UIGestureRecognizer *g in v.gestureRecognizers) {
-        id entries = QMTryValue(g, @"_targets");
-        if (![entries isKindOfClass:[NSArray class]] || ![(NSArray *)entries count]) continue;
-        NSInteger prev = g.state;
-        @try { [g setValue:@(UIGestureRecognizerStateRecognized) forKey:@"state"]; } @catch (__unused NSException *e) {}
-        for (id entry in (NSArray *)entries) {
-            id target = QMTryValue(entry, @"_target") ?: QMTryValue(entry, @"target");
-            id action = QMTryValue(entry, @"_action") ?: QMTryValue(entry, @"action");
-            NSString *name = nil;
-            if ([action isKindOfClass:[NSString class]]) name = action;
-            else if ([action isKindOfClass:[NSValue class]]) name = NSStringFromSelector([(NSValue *)action pointerValue]);
-            if (!target || !name.length) continue;
-            SEL sel = NSSelectorFromString(name);
-            if ([[UIApplication sharedApplication] sendAction:sel to:target from:g forEvent:nil]) fired++;
-        }
-        @try { [g setValue:@(prev) forKey:@"state"]; } @catch (__unused NSException *e) {}
+        fired += QMInvokeGesture(g);
     }
+    if (QMInvokeCellSelection(v)) fired++;
     return fired;
 }
 
-static void QMInvokeControl(UIView *v) {
-    if (!v) return;
-    // 从 view 自身向上找最近的可点击对象并触发；一旦触发成功就停。
+static NSUInteger QMInvokeControl(UIView *v) {
+    if (!v) return 0;
     UIView *cur = v;
     for (int i = 0; i < 8 && cur; i++) {
-        if (QMInvokeViewActions(cur) > 0) return;
+        NSUInteger n = QMInvokeViewActions(cur);
+        if (n > 0) return n;
         cur = cur.superview;
     }
+    return 0;
 }
 
-// 在官方视图树里找含关键字的文字，然后触发它所在的控件
-static void QMForwardTapToText(NSString *keyword) {
+// 按候选关键字依次找官方 label（先精确、再包含），触发其所在控件。
+// 绝不按固定坐标兜底——之前"喜欢"按坐标点到了会员中心卡片。
+static BOOL QMForwardTapToKeywords(NSArray<NSString *> *keywords) {
     UIViewController *vc = [QMShell hostViewController];
-    if (!vc) return;
+    if (!vc) return NO;
     NSMutableArray<UILabel *> *labels = [NSMutableArray array];
     NSMutableArray<UIImageView *> *images = [NSMutableArray array];
     NSMutableArray<UIView *> *all = [NSMutableArray array];
     QMCollectViews(vc.view, labels, images, all, 0);
 
-    for (UILabel *l in labels) {
-        if ([l.text rangeOfString:keyword].location == NSNotFound) continue;
-        QMInvokeControl(l);
-        return;
-    }
-}
-
-// 按屏幕坐标点击官方页面上的控件（设置齿轮触发右上角三条杠菜单）
-static void QMForwardTapAtPoint(CGPoint screenPoint) {
-    UIViewController *vc = [QMShell hostViewController];
-    if (!vc) return;
-    UIWindow *win = vc.view.window;
-    if (!win) return;
-    CGPoint p = [win convertPoint:screenPoint fromView:nil];
-    UIView *hit = [win hitTest:p withEvent:nil];
-    // 若命中自绘层，往官方层再找：遍历所有 view 找该点附近最合适的官方控件
-    if (!hit || [NSStringFromClass([hit class]) rangeOfString:@"QMShellView"].location != NSNotFound) {
-        NSMutableArray<UIView *> *all = [NSMutableArray array];
-        NSMutableArray<UILabel *> *labels = [NSMutableArray array];
-        NSMutableArray<UIImageView *> *images = [NSMutableArray array];
-        QMCollectViews(vc.view, labels, images, all, 0);
-        UIView *best = nil;
-        CGFloat bestD = CGFLOAT_MAX;
-        for (UIView *v in all) {
-            CGRect f = QMFrameIn(v, vc.view);
-            if (!CGRectContainsPoint(f, screenPoint)) continue;
-            CGFloat cx = CGRectGetMidX(f), cy = CGRectGetMidY(f);
-            CGFloat d = hypot(cx - screenPoint.x, cy - screenPoint.y);
-            if (d < bestD && (v.gestureRecognizers.count || [v isKindOfClass:[UIControl class]])) {
-                bestD = d; best = v;
+    for (NSInteger pass = 0; pass < 2; pass++) {
+        for (NSString *keyword in keywords) {
+            if (!keyword.length) continue;
+            for (UILabel *l in labels) {
+                BOOL match = pass == 0 ? [l.text isEqualToString:keyword]
+                                       : ([l.text rangeOfString:keyword].location != NSNotFound);
+                if (match && QMInvokeControl(l) > 0) return YES;
             }
         }
-        hit = best;
     }
-    QMInvokeControl(hit);
+    return NO;
+}
+
+// 设置齿轮：先按类名找右上角菜单，再按位置找最右侧可点击 view，
+// 最后才在宿主 VC 上找无参 menu / setting 方法。不再盲目 hitTest 坐标。
+static BOOL QMForwardSettingsTap(void) {
+    UIViewController *vc = [QMShell hostViewController];
+    if (!vc) return NO;
+    NSMutableArray<UILabel *> *labels = [NSMutableArray array];
+    NSMutableArray<UIImageView *> *images = [NSMutableArray array];
+    NSMutableArray<UIView *> *all = [NSMutableArray array];
+    QMCollectViews(vc.view, labels, images, all, 0);
+    CGFloat W = vc.view.bounds.size.width;
+
+    NSMutableArray<UIView *> *named = [NSMutableArray array];
+    NSMutableArray<UIView *> *positional = [NSMutableArray array];
+    for (UIView *v in all) {
+        CGRect f = QMFrameIn(v, vc.view);
+        if (f.origin.y > 140 || f.size.width < 18 || f.size.width > 60) continue;
+        NSString *cls = NSStringFromClass([v class]);
+        BOOL isMenuClass = ([cls rangeOfString:@"Menu" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                            [cls rangeOfString:@"More" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                            [cls rangeOfString:@"Setting" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                            [cls rangeOfString:@"Drawer" options:NSCaseInsensitiveSearch].location != NSNotFound);
+        BOOL hasTap = NO;
+        for (UIGestureRecognizer *g in v.gestureRecognizers) {
+            if ([g isKindOfClass:[UITapGestureRecognizer class]]) { hasTap = YES; break; }
+        }
+        BOOL actionable = (hasTap || [v isKindOfClass:[UIControl class]]);
+        if (isMenuClass && f.origin.x > W - 150 && actionable) [named addObject:v];
+        else if (actionable && f.origin.x > W - 110) [positional addObject:v];
+    }
+    [named sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+        return QMFrameIn(a, vc.view).origin.x > QMFrameIn(b, vc.view).origin.x ? NSOrderedAscending : NSOrderedDescending;
+    }];
+    [positional sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+        return QMFrameIn(a, vc.view).origin.x > QMFrameIn(b, vc.view).origin.x ? NSOrderedAscending : NSOrderedDescending;
+    }];
+    for (UIView *v in [[named arrayByAddingObjectsFromArray:positional] copy]) {
+        if (QMInvokeControl(v) > 0) return YES;
+    }
+
+    NSArray *patterns = @[@"settingbutton", @"morebutton", @"menubutton", @"showmenu",
+                          @"opendrawer", @"settingsclick", @"menusclick"];
+    unsigned int count = 0;
+    Method *methods = class_copyMethodList([vc class], &count);
+    BOOL done = NO;
+    for (unsigned int i = 0; i < count && !done; i++) {
+        NSString *name = NSStringFromSelector(method_getName(methods[i]));
+        if ([name rangeOfString:@":"].location != NSNotFound) continue;
+        NSString *lower = [name lowercaseString];
+        for (NSString *p in patterns) {
+            if ([lower rangeOfString:p].location != NSNotFound) {
+                done = QMSendAction(vc, NSSelectorFromString(name), nil, nil) > 0;
+                break;
+            }
+        }
+    }
+    free(methods);
+    return done;
 }
 
 #pragma mark - 自绘视图
@@ -535,23 +696,28 @@ static void QMForwardTapAtPoint(CGPoint screenPoint) {
 
 - (void)cardTapped:(UIButton *)sender {
     switch (sender.tag) {
-        case 1:  // 喜欢：官方常在图标上无文字，按文字找不到就点 tile 区第一列坐标
-            QMForwardTapToText(@"喜欢");
-            QMForwardTapAtPoint(CGPointMake(70, 205));
+        case 1:  // 喜欢：只走官方文字/控件查找，不再按坐标兜底（会误点会员中心）
+            QMForwardTapToKeywords(@[@"我喜欢的音乐", @"喜欢的音乐", @"喜欢"]);
             break;
-        case 2: QMForwardTapToText(@"最近播放"); break;
-        case 3: QMForwardTapToText(@"已购"); break;
-        case 4: QMForwardTapToText(@"会员中心"); break;
-        case 5: QMForwardTapToText(@"新建/导入歌单"); break;
+        case 2:
+            QMForwardTapToKeywords(@[@"最近播放", @"最近"]);
+            break;
+        case 3:
+            QMForwardTapToKeywords(@[@"已购买", @"已购"]);
+            break;
+        case 4:
+            QMForwardTapToKeywords(@[@"会员中心", @"绿钻会员", @"开通会员"]);
+            break;
+        case 5:
+            QMForwardTapToKeywords(@[@"新建歌单", @"创建歌单", @"导入歌单"]);
+            break;
         default: break;
     }
 }
 
 - (void)settingTapped {
-    // 点齿轮 = 点官方右上角三条杠，打开菜单，不收起自绘层、不跳回原界面。
-    // 右上角图标坐标（诊断：QMV21TintedAnimatedImageView 380,70 30x30 三条杠/装扮）。
-    CGFloat sw = self.bounds.size.width;
-    QMForwardTapAtPoint(CGPointMake(sw - 32, 82));
+    // 点齿轮 = 官方右上角三条杠菜单；不收起自绘层、不跳回原界面。
+    QMForwardSettingsTap();
 }
 
 @end
@@ -568,7 +734,7 @@ static void QMAttachShell(UIViewController *vc) {
     if (!vc || !vc.isViewLoaded) return;
     if (QMShellOverlay && QMShellOverlay.superview == vc.view) return;
 
-    QMShellData *data = QMExtractData(vc.view);
+    QMShellData *data = QMMergeShellData(QMExtractData(vc.view), QMShellOverlay.data);
 
     if (!QMShellOverlay) {
         QMShellOverlay = [[QMShellView alloc] initWithFrame:vc.view.bounds];
@@ -580,17 +746,18 @@ static void QMAttachShell(UIViewController *vc) {
     [QMShellOverlay applyData:data];
     QMShellHostVC = vc;
 
-    // 头像 / 封面是异步网络图片，viewDidAppear 那一刻可能还没加载完 → 灰占位。
-    // 延迟重取两次（0.6s / 1.8s），等图片到位后刷新自绘层。
+    // 头像 / 封面是异步网络图片，进入页面时可能还没加载完。
+    // 多次延迟重取，并用 QMMergeShellData 保留已经抓到的图，避免越刷越空。
     __weak UIViewController *weakVC = vc;
     __weak QMShellView *weakOverlay = QMShellOverlay;
-    for (NSInteger i = 1; i <= 2; i++) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(i == 1 ? 0.6 : 1.8) * NSEC_PER_SEC),
+    NSArray *delays = @[@0.4, @1.0, @2.0, @4.0];
+    for (NSNumber *delay in delays) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             UIViewController *strongVC = weakVC;
             QMShellView *ov = weakOverlay;
             if (!strongVC || !ov || ov.superview != strongVC.view) return;
-            QMShellData *d2 = QMExtractData(strongVC.view);
+            QMShellData *d2 = QMMergeShellData(QMExtractData(strongVC.view), ov.data);
             [ov applyData:d2];
         });
     }
@@ -669,7 +836,7 @@ static void QMMyViewDidAppearHook(id self, SEL _cmd, BOOL animated) {
         QMAttachShell(vc);
         return;
     }
-    QMShellData *data = QMExtractData(vc.view);
+    QMShellData *data = QMMergeShellData(QMExtractData(vc.view), QMShellOverlay.data);
     [QMShellOverlay applyData:data];
 }
 
@@ -685,7 +852,7 @@ static void QMMyViewDidAppearHook(id self, SEL _cmd, BOOL animated) {
 + (NSString *)debugDescriptionOfMyPage {
     UIViewController *vc = [QMShell hostViewController];
     if (!vc) return @"（尚未进入「我的」页）";
-    QMShellData *d = QMExtractData(vc.view);
+    QMShellData *d = QMMergeShellData(QMExtractData(vc.view), QMShellOverlay.data);
     NSMutableString *s = [NSMutableString string];
     [s appendFormat:@"昵称: %@\n", d.nickname ?: @"-"];
     [s appendFormat:@"VIP : %@\n", d.vipText ?: @"-"];

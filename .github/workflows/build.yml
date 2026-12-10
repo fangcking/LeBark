@@ -82,7 +82,7 @@ jobs:
           git push -f origin "$TAG" >/dev/null 2>&1 || true
           gh release create "$TAG" QMDeclutter.deb QMDeclutter.dylib \
             --title "QMDeclutter QQ音乐界面净化（巨魔 deb）" \
-            --notes "v0.3 修复「我的」页白屏：板块过滤改为显式排除（默认全显示，只隐藏用户关掉的），未知新板块一律显示；文本规则限定叶子控件，列表/cell/滚动视图加硬保护。面板开关：绿色=显示，灰色=隐藏。" \
+            --notes "v0.8 自绘我的页：修复喜欢误跳会员中心（移除坐标兜底）、最近/已购点击（兼容多 target 手势与 cell 代理）、图片丢失（收集 layer.contents/currentFrame 并多次延迟合并重绘）、设置闪退（改为查找官方菜单控件，限制 tap 手势并安全调用）。" \
             --target "$GITHUB_SHA"
           echo "DEB 直链： https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/QMDeclutter.deb"
           echo "DYLIB 直链： https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/QMDeclutter.dylib"
