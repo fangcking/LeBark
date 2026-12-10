@@ -1,7 +1,9 @@
 # QMDeclutter — QQ音乐界面净化（巨魔 / TrollStore 注入）
 #
-# 阶段 1（当前）：只读探测。挂一个悬浮球，打印 tab 结构、首页类名、
-#                 已加载广告模块、可用 scheme，不修改任何行为。
+# 阶段 2（当前）：白名单加法模式。
+#   - 信息流 cell：采集出现过的板块类型，用户勾选保留项，其余自动隐藏
+#   - 固定区域：顶部乐馆/直播 tab、热搜词、任务中心等直接隐藏
+#   - 悬浮球 + 面板：诊断 / 板块管理 / 各开关
 # 不依赖 Substrate，产出 dylib + deb，用 TrollFools 注入 QQ音乐。
 
 THEOS_PACKAGE_SCHEME = rootless
@@ -16,6 +18,7 @@ SRC = Source
 
 QMDeclutter_FILES = $(SRC)/Tweak.m \
                     $(SRC)/QMReport.m \
+                    $(SRC)/QMRules.m \
                     $(SRC)/QMOverlay.m
 
 QMDeclutter_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore

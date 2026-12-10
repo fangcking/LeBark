@@ -1,13 +1,14 @@
 #import "QMOverlay.h"
 #import "QMReport.h"
+#import "QMRules.h"
 #import <UIKit/UIKit.h>
 
 static const CGFloat kBallSize = 44;
-static const CGFloat kPanelWidth = 320;
-static const CGFloat kPanelHeight = 452;
+static const CGFloat kPanelWidth = 340;
+static const CGFloat kPanelHeight = 500;
 static const CGFloat kEdgeMargin = 8;
 
-#pragma mark - 穿透视图：空白处让触摸穿过去
+#pragma mark - 穿透视图
 
 @interface QMPassthroughView : UIView
 @end
@@ -18,7 +19,7 @@ static const CGFloat kEdgeMargin = 8;
 }
 @end
 
-#pragma mark - 置顶窗口：不抢 keyWindow，避免影响输入框和键盘
+#pragma mark - 置顶窗口：不抢 keyWindow
 
 @interface QMOverlayWindow : UIWindow
 @end
@@ -27,9 +28,7 @@ static const CGFloat kEdgeMargin = 8;
     UIView *hit = [super hitTest:point withEvent:event];
     return hit == self ? nil : hit;
 }
-- (BOOL)canBecomeKeyWindow {
-    return NO;
-}
+- (BOOL)canBecomeKeyWindow { return NO; }
 @end
 
 @interface QMOverlayRootViewController : UIViewController
@@ -42,70 +41,131 @@ static const CGFloat kEdgeMargin = 8;
 }
 @end
 
+#pragma mark - 板块管理表格
+
+@interface QMBoardCell : UITableViewCell
+@property (nonatomic, strong) UISwitch *sw;
+@property (nonatomic, strong) UILabel *nameLabel;
+@property (nonatomic, strong) UILabel *detailLabel;
+@end
+@implementation QMBoardCell
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)rid {
+    self = [super initWithStyle:style reuseIdentifier:rid];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+        self.selectionStyle = UITableViewCellSelectionStyleNone;
+        _nameLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 6, 220, 18)];
+        _nameLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
+        _nameLabel.textColor = [UIColor whiteColor];
+        [self.contentView addSubview:_nameLabel];
+        _detailLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 24, 220, 14)];
+        _detailLabel.font = [UIFont systemFontOfSize:10];
+        _detailLabel.textColor = [UIColor colorWithWhite:0.6 alpha:1];
+        [self.contentView addSubview:_detailLabel];
+        _sw = [[UISwitch alloc] initWithFrame:CGRectMake(0, 0, 46, 28)];
+        _sw.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+        _sw.frame = CGRectMake(kPanelWidth - 20 - 20 - 46, 9, 46, 28);
+        [self.contentView addSubview:_sw];
+    }
+    return self;
+}
+@end
+
+@interface QMBoardList : UIView <UITableViewDataSource, UITableViewDelegate>
+@property (nonatomic, strong) UITableView *tableView;
+@property (nonatomic, weak) id switchTarget;
+@end
+@implementation QMBoardList
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        _tableView = [[UITableView alloc] initWithFrame:self.bounds style:UITableViewStylePlain];
+        _tableView.backgroundColor = [UIColor clearColor];
+        _tableView.separatorColor = [UIColor colorWithWhite:1 alpha:0.08];
+        _tableView.dataSource = self;
+        _tableView.delegate = self;
+        _tableView.rowHeight = 46;
+        [_tableView registerClass:[QMBoardCell class] forCellReuseIdentifier:@"board"];
+        [self addSubview:_tableView];
+    }
+    return self;
+}
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
+    return [QMRules shared].discoveredCells.count;
+}
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    QMBoardCell *cell = [tv dequeueReusableCellWithIdentifier:@"board" forIndexPath:ip];
+    QMDiscoveredCell *item = [QMRules shared].discoveredCells[ip.row];
+    cell.nameLabel.text = [item.className stringByReplacingOccurrencesOfString:@"QM" withString:@""];
+    cell.detailLabel.text = item.sampleText.length
+        ? [NSString stringWithFormat:@"%@ · ×%lu", item.sampleText, (unsigned long)item.count]
+        : [NSString stringWithFormat:@"×%lu", (unsigned long)item.count];
+    cell.sw.tag = ip.row;
+    cell.sw.on = [[QMRules shared] cellAllowed:item.className];
+    [cell.sw removeTarget:nil action:NULL forControlEvents:UIControlEventValueChanged];
+    [cell.sw addTarget:self.switchTarget action:@selector(boardSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+    return cell;
+}
+@end
+
 #pragma mark - Overlay
 
-@interface QMOverlay : NSObject
-@property (nonatomic, strong) QMOverlayWindow *window;
+@interface QMOverlay : NSObject <UITableViewDelegate>
+@property (nonatomic, strong) UIWindow *window;
 @property (nonatomic, strong) UIView *ball;
 @property (nonatomic, strong) UIView *panel;
 @property (nonatomic, strong) UITextView *textView;
+@property (nonatomic, strong) QMBoardList *boardList;
 @property (nonatomic, strong) UIButton *clipButton;
-@property (nonatomic, assign) BOOL panelVisible;
+@property (nonatomic, strong) UISegmentedControl *tabSwitch;
+@property (nonatomic, assign) BOOL showingBoard;
 @end
 
 @implementation QMOverlay
 
-+ (instancetype)shared {
-    static QMOverlay *instance = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ instance = [[self alloc] init]; });
-    return instance;
-}
-
-- (UIButton *)makeButtonWithTitle:(NSString *)title action:(SEL)action {
-    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-    btn.backgroundColor = [UIColor colorWithWhite:1 alpha:0.12];
-    btn.layer.cornerRadius = 8;
-    btn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
-    [btn setTitle:title forState:UIControlStateNormal];
-    [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    return btn;
+- (void)makeButtonWithTitle:(NSString *)title action:(SEL)action frame:(CGRect)frame into:(UIView *)parent tag:(NSInteger)tag {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    b.frame = frame;
+    b.tag = tag;
+    [b setTitle:title forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    b.backgroundColor = [UIColor colorWithWhite:1 alpha:0.12];
+    b.layer.cornerRadius = 8;
+    b.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [parent addSubview:b];
+    if (tag == 101) self.clipButton = b;
 }
 
 - (void)buildIfNeeded {
     if (self.window) return;
+    UIWindow *key = QMKeyWindow();
+    if (!key) return;
+    CGRect screen = key.bounds;
 
-    CGRect screen = [UIScreen mainScreen].bounds;
-    QMOverlayWindow *win = [[QMOverlayWindow alloc] initWithFrame:screen];
-    win.windowLevel = UIWindowLevelAlert + 10;
+    UIWindow *win = [[UIWindow alloc] initWithFrame:screen];
+    win.windowLevel = UIWindowLevelAlert + 1;
     win.backgroundColor = [UIColor clearColor];
-    win.rootViewController = [[QMOverlayRootViewController alloc] init];
+    QMOverlayRootViewController *rc = [QMOverlayRootViewController new];
+    win.rootViewController = rc;
 
-    QMPassthroughView *root = [[QMPassthroughView alloc] initWithFrame:screen];
-    [win.rootViewController.view addSubview:root];
+    QMPassthroughView *root = (QMPassthroughView *)rc.view;
 
-    // ---- 悬浮球 ----
+    // 悬浮球
     UIView *ball = [[UIView alloc] initWithFrame:CGRectMake(0, 0, kBallSize, kBallSize)];
-    UIColor *tint = [UIColor colorWithRed:0.30 green:0.58 blue:1.00 alpha:1];
-    ball.backgroundColor = [tint colorWithAlphaComponent:0.20];
+    ball.backgroundColor = [UIColor colorWithRed:0.2 green:0.35 blue:0.6 alpha:0.24];
     ball.layer.cornerRadius = kBallSize / 2;
     ball.layer.borderWidth = 1;
-    ball.layer.borderColor = [tint colorWithAlphaComponent:0.55].CGColor;
-    ball.center = CGPointMake(screen.size.width - kEdgeMargin - kBallSize / 2,
-                              screen.size.height * 0.30);
-
+    ball.layer.borderColor = [UIColor colorWithRed:0.3 green:0.5 blue:0.9 alpha:0.5].CGColor;
+    ball.center = CGPointMake(screen.size.width - kEdgeMargin - kBallSize / 2, screen.size.height * 0.28);
     UIImageView *icon = [[UIImageView alloc] initWithFrame:CGRectInset(ball.bounds, 12, 12)];
     icon.contentMode = UIViewContentModeScaleAspectFit;
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:17
-                                                                                     weight:UIImageSymbolWeightSemibold];
-    UIImage *img = [UIImage systemImageNamed:@"doc.text.magnifyingglass" withConfiguration:cfg];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold];
+    UIImage *img = [UIImage systemImageNamed:@"sparkles" withConfiguration:cfg] ?: [UIImage systemImageNamed:@"wand.curve.diag" withConfiguration:cfg];
     if (!img) img = [UIImage systemImageNamed:@"info.circle.fill" withConfiguration:cfg];
-    if (!img) img = [UIImage systemImageNamed:@"magnifyingglass" withConfiguration:cfg];
     icon.image = img;
-    icon.tintColor = [tint colorWithAlphaComponent:0.95];
+    icon.tintColor = [UIColor colorWithRed:0.4 green:0.65 blue:1 alpha:0.95];
     [ball addSubview:icon];
-
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(ballTapped)];
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(ballDragged:)];
     [ball addGestureRecognizer:tap];
@@ -113,61 +173,120 @@ static const CGFloat kEdgeMargin = 8;
     [root addSubview:ball];
     self.ball = ball;
 
-    // ---- 面板 ----
+    // 面板
     UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, kPanelWidth, kPanelHeight)];
     panel.backgroundColor = [UIColor colorWithRed:0.09 green:0.10 blue:0.13 alpha:0.97];
     panel.layer.cornerRadius = 14;
     panel.hidden = YES;
 
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14, 12, kPanelWidth - 28, 22)];
-    title.text = @"界面诊断 · v0.1";
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14, 10, kPanelWidth - 28, 20)];
+    title.text = @"QQ音乐界面净化 · v0.2";
     title.textColor = [UIColor whiteColor];
-    title.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    title.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
     [panel addSubview:title];
 
-    UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(14, 34, kPanelWidth - 28, 16)];
-    hint.text = @"只读不改动 · 首页 / 我的 各点一次检测";
-    hint.textColor = [UIColor colorWithWhite:0.62 alpha:1];
-    hint.font = [UIFont systemFontOfSize:11];
-    [panel addSubview:hint];
+    UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"板块", @"诊断"]];
+    seg.frame = CGRectMake(10, 34, kPanelWidth - 20, 26);
+    seg.selectedSegmentIndex = 0;
+    seg.tintColor = [UIColor colorWithRed:0.3 green:0.5 blue:0.9 alpha:1];
+    [seg addTarget:self action:@selector(tabChanged:) forControlEvents:UIControlEventValueChanged];
+    [panel addSubview:seg];
+    self.tabSwitch = seg;
 
-    UITextView *tv = [[UITextView alloc] initWithFrame:CGRectMake(10, 54, kPanelWidth - 20, 340)];
+    // 诊断文本
+    UITextView *tv = [[UITextView alloc] initWithFrame:CGRectMake(10, 66, kPanelWidth - 20, 330)];
     tv.backgroundColor = [UIColor colorWithRed:0.05 green:0.06 blue:0.08 alpha:1];
     tv.textColor = [UIColor colorWithWhite:0.88 alpha:1];
-    tv.font = [UIFont fontWithName:@"Menlo" size:10] ?: [UIFont systemFontOfSize:10];
+    tv.font = [UIFont fontWithName:@"Menlo" size:9] ?: [UIFont systemFontOfSize:9];
     tv.editable = NO;
     tv.selectable = YES;
-    tv.showsVerticalScrollIndicator = YES;
-    tv.textContainerInset = UIEdgeInsetsMake(8, 8, 8, 8);
     tv.layer.cornerRadius = 8;
+    tv.hidden = YES;
     [panel addSubview:tv];
     self.textView = tv;
 
-    UIButton *copy = [self makeButtonWithTitle:@"复制全部" action:@selector(copyTapped)];
-    copy.frame = CGRectMake(10, 402, 142, 36);
-    copy.tag = 101;
-    [panel addSubview:copy];
-    self.clipButton = copy;
+    // 板块列表
+    QMBoardList *bl = [[QMBoardList alloc] initWithFrame:CGRectMake(10, 66, kPanelWidth - 20, 330)];
+    bl.layer.cornerRadius = 8;
+    bl.switchTarget = self;
+    bl.hidden = NO;
+    [panel addSubview:bl];
+    self.boardList = bl;
 
-    UIButton *refresh = [self makeButtonWithTitle:@"重新检测" action:@selector(refreshTapped)];
-    refresh.frame = CGRectMake(168, 402, 142, 36);
-    [panel addSubview:refresh];
+    // 按钮区
+    [self makeButtonWithTitle:@"全选保留" action:@selector(selectAllTapped) frame:CGRectMake(10, 404, 104, 32) into:panel tag:0];
+    [self makeButtonWithTitle:@"清空" action:@selector(clearTapped) frame:CGRectMake(120, 404, 96, 32) into:panel tag:0];
+    [self makeButtonWithTitle:@"重新检测" action:@selector(refreshTapped) frame:CGRectMake(222, 404, 108, 32) into:panel tag:0];
+
+    [self makeButtonWithTitle:@"复制报告" action:@selector(copyTapped) frame:CGRectMake(10, 442, 104, 32) into:panel tag:101];
+    [self makeButtonWithTitle:@"总开关 开" action:@selector(masterTapped) frame:CGRectMake(120, 442, 96, 32) into:panel tag:102];
+    [self makeButtonWithTitle:@"白名单 开" action:@selector(wlTapped) frame:CGRectMake(222, 442, 108, 32) into:panel tag:103];
+
+    UILabel *foot = [[UILabel alloc] initWithFrame:CGRectMake(12, 480, kPanelWidth - 24, 16)];
+    foot.text = @"开关板块后切到对应页面滚动一次生效";
+    foot.textColor = [UIColor colorWithWhite:0.5 alpha:1];
+    foot.font = [UIFont systemFontOfSize:10];
+    [panel addSubview:foot];
 
     [root addSubview:panel];
     self.panel = panel;
-
     win.hidden = NO;
     self.window = win;
+    [self refreshMasterButtons];
+}
 
-    [self refreshReport];
+#pragma mark - 交互
+
+- (void)refreshMasterButtons {
+    UIButton *m = [self.panel viewWithTag:102];
+    [m setTitle:[QMRules shared].enabled ? @"总开关 开" : @"总开关 关" forState:UIControlStateNormal];
+    UIButton *w = [self.panel viewWithTag:103];
+    [w setTitle:[QMRules shared].whitelistMode ? @"白名单 开" : @"白名单 关" forState:UIControlStateNormal];
+}
+
+- (void)tabChanged:(UISegmentedControl *)seg {
+    self.showingBoard = (seg.selectedSegmentIndex == 0);
+    self.boardList.hidden = !self.showingBoard;
+    self.textView.hidden = self.showingBoard;
+    if (!self.showingBoard && !self.textView.text.length) [self refreshReport];
+    [self.boardList.tableView reloadData];
+}
+
+- (void)boardSwitchChanged:(UISwitch *)sw {
+    NSArray *items = [QMRules shared].discoveredCells;
+    if (sw.tag >= (NSInteger)items.count) return;
+    QMDiscoveredCell *item = items[sw.tag];
+    [[QMRules shared] setCellClass:item.className allowed:sw.on];
+    // 刷新立即生效：待用户切页/滚动时 hook 会重新计算高度
+}
+
+- (void)selectAllTapped {
+    [[QMRules shared] selectAllDiscovered];
+    [self.boardList.tableView reloadData];
+}
+
+- (void)clearTapped {
+    [[QMRules shared] clearWhitelist];
+    [self.boardList.tableView reloadData];
+}
+
+- (void)masterTapped {
+    QMRules *r = [QMRules shared];
+    [r setEnabled:!r.enabled];
+    if (!r.enabled) QMRestoreAll();
+    [self refreshMasterButtons];
+}
+
+- (void)wlTapped {
+    QMRules *r = [QMRules shared];
+    [r setWhitelistMode:!r.whitelistMode];
+    [self refreshMasterButtons];
 }
 
 - (void)refreshReport {
     NSString *text = QMReportBuildText();
     NSString *path = QMReportSaveText(text);
-    if (path.length) {
-        text = [text stringByAppendingFormat:@"\n已保存到：\n%@\n", path];
-    }
+    if (path.length) text = [text stringByAppendingFormat:@"\n已保存到：\n%@\n", path];
     self.textView.text = text;
     [self.textView setContentOffset:CGPointZero animated:NO];
 }
@@ -176,22 +295,25 @@ static const CGFloat kEdgeMargin = 8;
     UIPasteboard *pb = [UIPasteboard generalPasteboard];
     pb.string = self.textView.text ?: @"";
     [self.clipButton setTitle:@"已复制 ✓" forState:UIControlStateNormal];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.4 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        [self.clipButton setTitle:@"复制全部" forState:UIControlStateNormal];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self.clipButton setTitle:@"复制报告" forState:UIControlStateNormal];
     });
 }
 
 - (void)refreshTapped {
     [self refreshReport];
+    [self.boardList.tableView reloadData];
 }
 
 - (void)ballTapped {
-    self.panelVisible = !self.panelVisible;
-    self.panel.hidden = !self.panelVisible;
-    if (!self.panelVisible) return;
-
-    if (!self.textView.text.length) [self refreshReport];
+    if (!self.panel.superview) {
+        [self buildIfNeeded];
+        if (!self.window) return;
+    }
+    self.panel.hidden = !self.panel.hidden;
+    if (self.panel.hidden) return;
+    [self.boardList.tableView reloadData];
+    [self refreshMasterButtons];
 
     CGPoint c = self.ball.center;
     CGRect area = self.window.bounds;
@@ -211,35 +333,34 @@ static const CGFloat kEdgeMargin = 8;
     c.y += delta.y;
     self.ball.center = c;
     [gesture setTranslation:CGPointZero inView:self.window];
-
     if (gesture.state == UIGestureRecognizerStateEnded) {
         CGRect area = self.window.bounds;
         CGFloat x = MIN(MAX(c.x, kEdgeMargin + kBallSize / 2), area.size.width - kEdgeMargin - kBallSize / 2);
         CGFloat y = MIN(MAX(c.y, kEdgeMargin + kBallSize / 2 + 46), area.size.height - kEdgeMargin - kBallSize / 2);
-        [UIView animateWithDuration:0.2 animations:^{
-            self.ball.center = CGPointMake(x, y);
-        }];
+        [UIView animateWithDuration:0.2 animations:^{ self.ball.center = CGPointMake(x, y); }];
     }
 }
 
 @end
 
+static QMOverlay *QMOverlayInstance(void) {
+    static QMOverlay *o;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ o = [QMOverlay new]; });
+    return o;
+}
+
 static void QMPresentAttempt(int attempt) {
     if (attempt > 12) return;
-    UIWindow *key = QMKeyWindow();
-    if (!key) {
+    if (!QMKeyWindow()) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            QMPresentAttempt(attempt + 1);
-        });
+                       dispatch_get_main_queue(), ^{ QMPresentAttempt(attempt + 1); });
         return;
     }
-    [[QMOverlay shared] buildIfNeeded];
+    [QMOverlayInstance() buildIfNeeded];
 }
 
 void QMOverlayPresent(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        QMPresentAttempt(1);
-    });
+                   dispatch_get_main_queue(), ^{ QMPresentAttempt(1); });
 }
