@@ -191,7 +191,7 @@ NSString *QMReportBuildText(void) {
     NSString *name = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"] ?: @"?";
 
     // ---- 自绘壳层提取到的数据 ----
-    [out appendString:@"【我的页 · 自绘壳层数据】\n"];
+    [out appendString:@"【自绘壳层数据 / 当前页控件清单】\n"];
     [out appendFormat:@"  %@\n", [QMShell debugDescriptionOfMyPage]];
     [out appendString:@"\n"];
 

@@ -1364,10 +1364,39 @@ static void QMMyViewDidAppearHook(id self, SEL _cmd, BOOL animated) {
     }
 }
 
+// 诊断用：取当前可见的顶层 VC（首页 or 我的页），不受自绘盖层 hostVC 限制。
+// 这样在首页点「重新检测」也能拿到首页的详细控件清单（类名/frame/图尺寸），
+// 是给首页做简洁页时精确锚定每日30首/百万收藏/猜你喜欢的关键依据。
+static UIViewController *QMDiagTopViewController(void) {
+    UIWindow *key = nil;
+    if (@available(iOS 13.0, *)) {
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                if (w.isKeyWindow) key = w;
+            }
+        }
+    }
+    if (!key) key = [[UIApplication sharedApplication] keyWindow];
+    UIViewController *vc = key.rootViewController;
+    if ([vc isKindOfClass:[UITabBarController class]]) {
+        vc = ((UITabBarController *)vc).selectedViewController;
+    }
+    if ([vc isKindOfClass:[UINavigationController class]]) {
+        vc = ((UINavigationController *)vc).visibleViewController ?: vc;
+    }
+    return vc;
+}
+
 + (NSString *)debugDescriptionOfMyPage {
     UIViewController *vc = [QMShell hostViewController];
-    if (!vc) return @"（尚未进入「我的」页）";
-    QMShellData *d = QMMergeShellData(QMExtractData(vc.view), QMShellCurrentData);
+    // 锚点段仍用「我的」页 hostVC；详细控件清单改用当前可见页，
+    // 于是切到首页点重新检测就能抓到首页那三块的真实控件信息。
+    // 可能还没进过「我的」页（vc 为 nil），此时只输出当前页的详细清单。
+    UIViewController *detailVC = QMDiagTopViewController() ?: vc;
+    if (!detailVC) return @"（尚未取到可见页面）";
+    QMShellData *d = QMMergeShellData(vc ? QMExtractData(vc.view) : nil, QMShellCurrentData);
+    if (!d) d = [[QMShellData alloc] init];
     NSMutableString *s = [NSMutableString string];
     [s appendFormat:@"昵称: %@\n", d.nickname ?: @"-"];
     [s appendFormat:@"VIP : %@\n", d.vipText ?: @"-"];
@@ -1379,7 +1408,11 @@ static void QMMyViewDidAppearHook(id self, SEL _cmd, BOOL animated) {
     [s appendFormat:@"全部文字(前40): %@\n", [[d.allTexts subarrayWithRange:NSMakeRange(0, MIN(40, d.allTexts.count))] componentsJoinedByString:@" | "]];
 
     // 锚点命中情况：下次若某入口点不动/跳错，看这里就知道锚到了哪个官方对象。
+    // 这些是「我的」页专属锚点，首页场景（vc 为 nil）没有意义，跳过。
     [s appendFormat:@"\n【入口锚点 · ✓=已锚定 ✗=未锚定】\n"];
+    if (!vc || !vc.view.window) {
+        [s appendString:@"  （当前不在「我的」页，无「我的」页锚点）\n"];
+    } else {
     NSArray<NSString *> *anchorNames = @[@"喜欢", @"最近", @"已购", @"会员中心", @"设置", @"新建歌单", @"自建歌单", @"收藏歌单"];
     NSArray *anchorViews = @[
         d.likeAnchor ?: [NSNull null], d.recentAnchor ?: [NSNull null],
@@ -1406,34 +1439,37 @@ static void QMMyViewDidAppearHook(id self, SEL _cmd, BOOL animated) {
         } else {
             [s appendFormat:@"  ✗ %@ → 未锚定\n", anchorNames[i]];
         }
+        }
     }
 
-    // 详细图像清单：类名 / frame / 图片尺寸 / 是否 template（用于精确校准封面和头像）
+    // 详细图像清单：抓当前可见页（首页 or 我的页），供首页简洁页精确锚定。
+    NSString *detailCls = NSStringFromClass([detailVC class]);
+    [s appendFormat:@"\n>>> 以下详细清单抓取页面: %@ <<<\n", detailCls];
     NSMutableArray<UILabel *> *labels = [NSMutableArray array];
     NSMutableArray<UIImageView *> *images = [NSMutableArray array];
     NSMutableArray<UIView *> *all = [NSMutableArray array];
-    QMCollectViews(vc.view, labels, images, all, 0);
+    QMCollectViews(detailVC.view, labels, images, all, 0);
     [s appendFormat:@"\n【图像清单 %lu 个 · 类名|屏幕frame|图尺寸|template】\n", (unsigned long)images.count];
     int shown = 0;
     for (UIImageView *iv in images) {
         UIImage *img = QMVisibleImage(iv);
         if (!img) continue;
-        CGRect f = QMFrameIn(iv, vc.view);
+        CGRect f = QMFrameIn(iv, detailVC.view);
         if (f.size.width < 24) continue;  // 过滤小图标
         [s appendFormat:@"  %@ | %.0f,%.0f %.0fx%.0f | %.0fx%.0f | %@\n",
             NSStringFromClass([iv class]), f.origin.x, f.origin.y, f.size.width, f.size.height,
             img.size.width, img.size.height, QMTemplateImage(iv) ? @"TPL" : @"-"];
-        if (++shown >= 45) break;
+        if (++shown >= 90) break;
     }
 
     [s appendFormat:@"\n【文字清单 %lu 个 · 类名|屏幕frame|字号|文字】\n", (unsigned long)labels.count];
     shown = 0;
     for (UILabel *l in labels) {
-        CGRect f = QMFrameIn(l, vc.view);
-        if (f.origin.y > 720) continue;  // 覆盖歌单入口区
+        CGRect f = QMFrameIn(l, detailVC.view);
+        if (f.origin.y > 900) continue;  // 覆盖整屏
         [s appendFormat:@"  %@ | %.0f,%.0f | %.0fpt | %@\n",
             NSStringFromClass([l class]), f.origin.x, f.origin.y, l.font.pointSize, l.text];
-        if (++shown >= 50) break;
+        if (++shown >= 90) break;
     }
 
     // 可点击控件清单：类名 / frame / 内部文字 / action 名。
@@ -1441,8 +1477,8 @@ static void QMMyViewDidAppearHook(id self, SEL _cmd, BOOL animated) {
     [s appendFormat:@"\n【可点击控件清单 · 类名|屏幕frame|文字|手势action】\n"];
     shown = 0;
     for (UIView *v in all) {
-        CGRect f = QMFrameIn(v, vc.view);
-        if (f.origin.y > 720 || f.size.width < 20 || f.size.height < 20) continue;
+        CGRect f = QMFrameIn(v, detailVC.view);
+        if (f.origin.y > 900 || f.size.width < 20 || f.size.height < 20) continue;
         BOOL act = [v isKindOfClass:[UIControl class]] || v.gestureRecognizers.count > 0;
         if (!act) continue;
         NSMutableArray<NSString *> *acts = [NSMutableArray array];
