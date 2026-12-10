@@ -21,7 +21,8 @@ QMDeclutter_FILES = $(SRC)/Tweak.m \
                     $(SRC)/QMReport.m \
                     $(SRC)/QMRules.m \
                     $(SRC)/QMOverlay.m \
-                    $(SRC)/QMShell.m
+                    $(SRC)/QMShell.m \
+                    $(SRC)/QMTouchEngine.m
 
 QMDeclutter_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore
 QMDeclutter_CFLAGS = -fobjc-arc -O2 -Wall -Wno-unused-parameter -Wno-deprecated-declarations

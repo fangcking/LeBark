@@ -1,4 +1,5 @@
 #import "QMShell.h"
+#import "QMTouchEngine.h"
 #import <objc/runtime.h>
 
 #pragma mark - 提取到的数据
@@ -491,6 +492,61 @@ static NSUInteger QMInvokeControl(UIView *v) {
     return 0;
 }
 
+#pragma mark - 真实触摸（推荐路径）
+
+// 找到 self 绘层（QMShellView），临时关掉交互，让官方页自己 hitTest。
+static UIView *QMFindShellOverlay(UIViewController *vc) {
+    for (UIView *s in vc.view.subviews) {
+        if ([NSStringFromClass([s class]) rangeOfString:@"QMShellView"].location != NSNotFound) return s;
+    }
+    return nil;
+}
+
+// 把一个官方目标 view 的中心点换算到它在 window 上的真实落点。
+// 用 view 自身中心而非固定坐标，既精确又不会点到相邻卡片。
+static BOOL QMTapOfficialView(UIView *target, NSInteger *outIdentifier) {
+    UIViewController *vc = [QMShell hostViewController];
+    if (!target || !vc || !vc.view) return NO;
+    UIWindow *win = target.window ?: vc.view.window;
+    if (!win) return NO;
+
+    CGPoint center = [target convertPoint:CGPointMake(target.bounds.size.width / 2,
+                                                      target.bounds.size.height / 2)
+                                   toView:win];
+    // 点必须落在窗口内
+    if (!CGRectContainsPoint(win.bounds, center)) return NO;
+
+    UIView *overlay = QMFindShellOverlay(vc);
+    BOOL prev = overlay.userInteractionEnabled;
+    overlay.userInteractionEnabled = NO;
+
+    // 让官方页自己决定命中谁——这是"走官方响应链"的关键。
+    // 命中后发真实 began -> ended（同一坐标，满足 tap 判定），UIKit 驱动
+    // UIControl / 手势 / cell 代理，返回栈与官方一致，不会多跳。
+    UIView *hit = [win hitTest:center withEvent:nil];
+    BOOL ok = NO;
+    BOOL hitIsShell = [NSStringFromClass([hit class]) rangeOfString:@"QMShellView"].location != NSNotFound;
+    if (hit && hit != overlay && !hitIsShell) {
+        QMTEInstallHooks();
+        NSInteger ident = 900000 + (arc4random_uniform(100000));
+        UITouch *touch = QMTECreateTouch(win, hit, center);
+        if (touch) {
+            QMTETouchSetTapFlag(touch, YES);
+            UIEvent *down = QMTECreateEvent(touch);
+            [win sendEvent:down];
+            // ended 用同一坐标，保持 tap 标志
+            QMTETouchSetPhase(touch, UITouchPhaseEnded);
+            QMTETouchSetLocation(touch, center);
+            UIEvent *up = QMTECreateEvent(touch);
+            [win sendEvent:up];
+            ok = YES;
+            if (outIdentifier) *outIdentifier = ident;
+        }
+    }
+    overlay.userInteractionEnabled = prev;
+    return ok;
+}
+
 // 按候选关键字依次找官方 label（先精确、再包含），触发其所在控件。
 // 绝不按固定坐标兜底——之前"喜欢"按坐标点到了会员中心卡片。
 static BOOL QMForwardTapToKeywords(NSArray<NSString *> *keywords) {
@@ -507,7 +563,10 @@ static BOOL QMForwardTapToKeywords(NSArray<NSString *> *keywords) {
             for (UILabel *l in labels) {
                 BOOL match = pass == 0 ? [l.text isEqualToString:keyword]
                                        : ([l.text rangeOfString:keyword].location != NSNotFound);
-                if (match && QMInvokeControl(l) > 0) return YES;
+                if (match) {
+                    if (QMTapOfficialView(l, NULL)) return YES;
+                    if (QMInvokeControl(l) > 0) return YES;
+                }
             }
         }
     }
@@ -518,7 +577,9 @@ static BOOL QMForwardTapToKeywords(NSArray<NSString *> *keywords) {
 // 不再依赖官方文案是否叫“喜欢”“最近”。
 static BOOL QMForwardTapToTile(NSArray<UIView *> *tiles, NSUInteger index) {
     if (index >= tiles.count) return NO;
-    return QMInvokeControl(tiles[index]) > 0;
+    UIView *tile = tiles[index];
+    if (QMTapOfficialView(tile, NULL)) return YES;
+    return QMInvokeControl(tile) > 0;
 }
 
 // 会员中心：官方文案匹配失败时，按会员相关类名/视图再找一次。
@@ -535,52 +596,57 @@ static BOOL QMForwardVipTap(void) {
             [cls rangeOfString:@"Member" options:NSCaseInsensitiveSearch].location == NSNotFound &&
             [cls rangeOfString:@"GreenDiamond" options:NSCaseInsensitiveSearch].location == NSNotFound) continue;
         if (CGRectGetMidY(QMFrameIn(v, vc.view)) > 400) continue;
+        if (QMTapOfficialView(v, NULL)) return YES;
         if (QMInvokeControl(v) > 0) return YES;
     }
     return NO;
 }
 
-// 设置齿轮：临时关闭自绘层交互，让官方页自己 hitTest 右上角最右图标（三条杠），
-// 然后只触发一次动作，避免先跳装扮中心再跳设置。
+// 设置齿轮：在官方右上角找三条杠/菜单图标，用真实触摸点一次。
+// 旧版伪造手势会把同一图标上的多个 target 全触发 → 先跳装扮中心再跳设置；
+// 真实触摸只命中一个 view、只走一次响应链，从根上消除连跳。
 static BOOL QMForwardSettingsTap(void) {
     UIViewController *vc = [QMShell hostViewController];
-    if (!vc) return NO;
+    if (!vc || !vc.view) return NO;
     CGFloat W = vc.view.bounds.size.width;
 
-    UIView *overlay = nil;
-    for (UIView *sub in vc.view.subviews) {
-        if ([NSStringFromClass([sub class]) rangeOfString:@"QMShellView"].location != NSNotFound) {
-            overlay = sub;
-            break;
-        }
-    }
+    UIView *overlay = QMFindShellOverlay(vc);
     BOOL previous = overlay.userInteractionEnabled;
+    overlay.userInteractionEnabled = NO;
+
+    // 收集右上角候选：带 tap 手势或 UIControl、位于顶部右侧的类名含 Menu/More/Setting 的 view
+    NSMutableArray<UIView *> *all = [NSMutableArray array];
+    NSMutableArray<UILabel *> *labels = [NSMutableArray array];
+    NSMutableArray<UIImageView *> *images = [NSMutableArray array];
+    QMCollectViews(vc.view, labels, images, all, 0);
+
+    UIView *best = nil;
+    CGFloat bestScore = -CGFLOAT_MAX;
+    for (UIView *v in all) {
+        CGRect f = QMFrameIn(v, vc.view);
+        if (f.origin.y > 130 || f.size.width < 18 || f.size.width > 60) continue;
+        if (CGRectGetMidX(f) < W - 80) continue;   // 只看右上角区域
+        NSString *cls = NSStringFromClass([v class]);
+        BOOL nameHit = ([cls rangeOfString:@"Menu" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                        [cls rangeOfString:@"More" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                        [cls rangeOfString:@"Setting" options:NSCaseInsensitiveSearch].location != NSNotFound);
+        BOOL actionable = [v isKindOfClass:[UIControl class]] || v.gestureRecognizers.count > 0;
+        if (!nameHit && !actionable) continue;
+        // 越靠右、类名越像"菜单"的得分越高
+        CGFloat score = CGRectGetMidX(f) + (nameHit ? 1000 : 0);
+        if (score > bestScore) { bestScore = score; best = v; }
+    }
+    overlay.userInteractionEnabled = previous;
+
+    if (best && QMTapOfficialView(best, NULL)) return YES;
+    // 兜底：直接点右上角区域里官方 hitTest 命中的最右控件
     overlay.userInteractionEnabled = NO;
     UIView *hit = [vc.view hitTest:CGPointMake(W - 35, 85) withEvent:nil];
     overlay.userInteractionEnabled = previous;
-
     if (hit && [NSStringFromClass([hit class]) rangeOfString:@"QMShellView"].location == NSNotFound) {
-        if (QMInvokeControl(hit) > 0) return YES;
+        return QMTapOfficialView(hit, NULL);
     }
-
-    // 兜底：只取官方右上角最右的可点击图标，触发一次即停。
-    NSMutableArray<UILabel *> *labels = [NSMutableArray array];
-    NSMutableArray<UIImageView *> *images = [NSMutableArray array];
-    NSMutableArray<UIView *> *all = [NSMutableArray array];
-    QMCollectViews(vc.view, labels, images, all, 0);
-    UIView *best = nil;
-    CGFloat bestX = -1;
-    for (UIView *v in all) {
-        CGRect f = QMFrameIn(v, vc.view);
-        if (f.origin.y > 130 || f.origin.x < W - 60) continue;
-        BOOL hasTap = NO;
-        for (UIGestureRecognizer *g in v.gestureRecognizers) {
-            if ([g isKindOfClass:[UITapGestureRecognizer class]]) { hasTap = YES; break; }
-        }
-        if (!hasTap && ![v isKindOfClass:[UIControl class]]) continue;
-        if (f.origin.x > bestX) { bestX = f.origin.x; best = v; }
-    }
-    return best ? (QMInvokeControl(best) > 0) : NO;
+    return NO;
 }
 
 #pragma mark - 自绘视图
