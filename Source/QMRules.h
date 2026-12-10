@@ -47,6 +47,7 @@ typedef NS_ENUM(NSInteger, QMAction) {
 // 这样切到尚未采集过的新页面时不会整页空白；新板块先显示，用户再决定是否关掉。
 - (void)setWhitelistMode:(BOOL)on;                       // 信息流过滤总开关（兼容旧字段名）
 - (BOOL)cellAllowed:(NSString *)key;                     // 是否被允许显示（未被用户排除）
+- (NSUInteger)excludedCount;                              // 用户拉黑的板块数；为 0 时 hook 完全不介入
 - (void)setCellClass:(NSString *)key allowed:(BOOL)allowed;
 - (NSArray<QMDiscoveredCell *> *)discoveredCells;
 - (void)recordCellClass:(NSString *)cls feature:(NSString *)feature text:(NSString *)text;  // hook 里采集，去重

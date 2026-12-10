@@ -163,6 +163,9 @@ static NSArray<NSDictionary *> *QMDefaultRuleDicts(void) {
         // 但那会让新页面白屏，故 v0.3 起不再读 whitelist，改用 excluded（关掉的才隐藏）。
         NSArray *ex = [d arrayForKey:kQMExcludedKey];
         _excluded = [NSMutableSet setWithArray:(ex ?: @[])];
+        // 迁移清理：删掉旧版 v3 白名单数据，避免残留的旧 dylib 继续按「未勾选=隐藏」压扁 cell。
+        [d removeObjectForKey:kQMWhitelistKey];
+        [d synchronize];
         // 采集记录
         NSArray *disc = [d arrayForKey:kQMDiscoveredKey];
         _discovered = [NSMutableArray arrayWithArray:(disc ?: @[])];
@@ -223,6 +226,10 @@ static NSArray<NSDictionary *> *QMDefaultRuleDicts(void) {
         if (c && actual && [actual isSubclassOfClass:c]) return NO;
     }
     return YES;
+}
+
+- (NSUInteger)excludedCount {
+    return self.excluded.count;
 }
 
 - (void)setCellClass:(NSString *)key allowed:(BOOL)allowed {
@@ -410,6 +417,8 @@ static CGFloat QMHeightHook(id self, SEL _cmd, UITableView *tv, NSIndexPath *ip)
 
     QMRules *rules = [QMRules shared];
     if (!rules.enabled || !rules.whitelistMode) return h;
+    // 最强兜底：用户没拉黑任何板块时，一律返回原始高度，彻底杜绝白屏。
+    if ([rules excludedCount] == 0) return h;
 
     @try {
         // 只读 indexPath 缓存，绝不调用 cellForRow / 遍历 / 写盘。
