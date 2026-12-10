@@ -1004,13 +1004,7 @@ static BOOL QMTapPlaylistTab(UIView *anchor, NSString *keyword) {
     CGFloat pad = 22;
     CGFloat y = 40;
 
-    // 标题：对齐简洁版，保留 Mine 大标题，字号更大更舒展
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(pad, y, 200, 40)];
-    title.text = @"Mine";
-    title.font = [UIFont boldSystemFontOfSize:30];
-    title.textColor = [UIColor colorWithWhite:0.1 alpha:1];
-    [_scroll addSubview:title];
-
+    // 顶部不放英文大标题（用户不需要），只留右上角设置入口，保持干净留白
     UIButton *setting = [UIButton buttonWithType:UIButtonTypeSystem];
     setting.frame = CGRectMake(W - pad - 34, y + 4, 32, 32);
     [setting setImage:[UIImage systemImageNamed:@"gearshape"] forState:UIControlStateNormal];
