@@ -77,6 +77,6 @@ jobs:
           git push -f origin "$TAG" >/dev/null 2>&1 || true
           gh release create "$TAG" QMVersionSpoof.dylib \
             --title "QMVersionSpoof 可配置版本号（dylib 注入）" \
-            --notes "v1.4：诊断信息写入剪贴板（打开任意输入框长按粘贴即可看到），无需找沙盒文件。含 constructor/hook/窗口/挂载全程状态。悬浮球直接挂 App 主窗口。hook NSBundle 版本号让 package_info_plus 上报配置版本，默认关闭不干预。仅交付 dylib。" \
+            --notes "v1.5：修复配置面板无法关闭——面板加 ✕ 关闭按钮、面板左移不遮球、点球也能收起；V 球背景改透黑。hook NSBundle 版本号让 package_info_plus 上报配置版本，默认关闭不干预。仅交付 dylib。" \
             --target "$GITHUB_SHA"
           echo "DYLIB 直链： https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/QMVersionSpoof.dylib"

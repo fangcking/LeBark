@@ -181,7 +181,7 @@ void QMVWriteDiag(NSString *msg) {
     // 悬浮球（可拖动）
     CGFloat by = CGRectGetMidY(bounds) - kBall/2;
     UIView *ball = [[UIView alloc] initWithFrame:CGRectMake(CGRectGetWidth(bounds)-kBall-kEdge, by, kBall, kBall)];
-    ball.backgroundColor = [UIColor colorWithRed:0.10 green:0.11 blue:0.14 alpha:0.92];
+    ball.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45];  // 透黑
     ball.layer.cornerRadius = kBall/2;
     ball.layer.shadowColor = [UIColor blackColor].CGColor;
     ball.layer.shadowOpacity = 0.35;
@@ -200,8 +200,9 @@ void QMVWriteDiag(NSString *msg) {
     [root addSubview:ball];
     self.ball = ball;
 
-    // 配置面板
-    UIView *p = [[UIView alloc] initWithFrame:CGRectMake(CGRectGetWidth(bounds)-kWidth-kEdge, by-40, kWidth, kHeight)];
+    // 配置面板：整体左移，避开右侧的球，保证球始终可点（点球也能收起面板）。
+    CGFloat panelX = MAX(kEdge, CGRectGetWidth(bounds)-kWidth-kEdge-kBall-kEdge);
+    UIView *p = [[UIView alloc] initWithFrame:CGRectMake(panelX, by-40, kWidth, kHeight)];
     p.backgroundColor = [UIColor colorWithRed:0.08 green:0.09 blue:0.12 alpha:0.97];
     p.layer.cornerRadius = 16;
     p.layer.shadowColor = [UIColor blackColor].CGColor;
@@ -211,7 +212,18 @@ void QMVWriteDiag(NSString *msg) {
     [root addSubview:p];
     self.panel = p;
 
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, kWidth-32, 24)];
+    // 明确的关闭按钮（面板右上角），点它必定收起面板。
+    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    closeBtn.frame = CGRectMake(kWidth-40, 8, 32, 32);
+    [closeBtn setTitle:@"✕" forState:UIControlStateNormal];
+    closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:18];
+    [closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    closeBtn.backgroundColor = [UIColor colorWithWhite:1 alpha:0.14];
+    closeBtn.layer.cornerRadius = 16;
+    [closeBtn addTarget:self action:@selector(closePanel) forControlEvents:UIControlEventTouchUpInside];
+    [p addSubview:closeBtn];
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, kWidth-52, 24)];
     title.text = @"版本号配置 · 注入插件";
     title.textColor = [UIColor whiteColor];
     title.font = [UIFont boldSystemFontOfSize:16];
@@ -333,9 +345,19 @@ void QMVWriteDiag(NSString *msg) {
     });
 }
 
+- (void)closePanel {
+    self.panel.hidden = YES;
+    [self.versionField resignFirstResponder];
+    [self.buildField resignFirstResponder];
+}
+
 - (void)ballTapped {
     self.panel.hidden = !self.panel.hidden;
-    if (!self.panel.hidden) [self refresh];
+    if (!self.panel.hidden) {
+        [self refresh];
+        // 球浮到面板上层：即使有重叠，点球也一定能收起面板。
+        [self.hostRoot bringSubviewToFront:self.ball];
+    }
 }
 
 - (void)ballPanned:(UIPanGestureRecognizer *)g {
@@ -346,9 +368,12 @@ void QMVWriteDiag(NSString *msg) {
     c.x = MAX(kBall/2+kEdge, MIN(c.x, CGRectGetWidth(b)-kBall/2-kEdge));
     c.y = MAX(kBall/2+kEdge, MIN(c.y, CGRectGetHeight(b)-kBall/2-kEdge));
     self.ball.center = c;
-    self.panel.frame = CGRectMake(MIN(c.x+kBall/2+kEdge, CGRectGetWidth(b)-kWidth-kEdge),
-                                  MIN(MAX(c.y-kHeight/2, kEdge), CGRectGetHeight(b)-kHeight-kEdge),
-                                  kWidth, kHeight);
+    // 面板放到球左侧；空间不够（球靠左）时才放右侧，始终尽量不遮球。
+    CGFloat px = c.x - kBall/2 - kEdge - kWidth;
+    if (px < kEdge) px = c.x + kBall/2 + kEdge;
+    px = MAX(kEdge, MIN(px, CGRectGetWidth(b)-kWidth-kEdge));
+    CGFloat py = MIN(MAX(c.y-kHeight/2, kEdge), CGRectGetHeight(b)-kHeight-kEdge);
+    self.panel.frame = CGRectMake(px, py, kWidth, kHeight);
     [g setTranslation:CGPointZero inView:self.window];
 }
 
