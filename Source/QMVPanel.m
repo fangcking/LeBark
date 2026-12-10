@@ -62,28 +62,51 @@ static const CGFloat kEdge   = 10;
     return o;
 }
 
+// SceneDelegate 正确姿势：iOS 13+ 下 [UIApplication windows] 经常为空，
+// 必须遍历 connectedScenes 里的 UIWindowScene.windows（与 QMDeclutter 一致）。
 - (UIWindow *)keyWindow {
-    for (UIWindow *w in [UIApplication sharedApplication].windows) {
-        if (w.isKeyWindow && w != self.window) return w;
+    UIApplication *app = [UIApplication sharedApplication];
+    if (@available(iOS 13.0, *)) {
+        for (UIScene *scene in app.connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                if (w.isKeyWindow && w != self.window) return w;
+            }
+        }
+        for (UIScene *scene in app.connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            if (scene.activationState != UISceneActivationStateForegroundActive) continue;
+            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                if (w != self.window && w.bounds.size.width > 0) return w;
+            }
+        }
+    }
+    for (UIWindow *w in app.windows) {
+        if (w != self.window && w.bounds.size.width > 0) return w;
     }
     return nil;
 }
 
 - (void)present {
-    if (self.window) return;
+    // 幂等：已经建好且可见就跳过。
+    if (self.window && !self.window.hidden) return;
+
     UIWindow *key = [self keyWindow];
-    CGRect bounds = key ? key.bounds : [UIScreen mainScreen].bounds;
+    if (!key) return;  // 没有可用 window，等下次通知/重试（绝不拿 mainScreen 硬建空 window）
+    CGRect bounds = key.bounds;
+    if (bounds.size.width <= 0) bounds = [UIScreen mainScreen].bounds;
 
     QMVOverlayWindow *win = [[QMVOverlayWindow alloc] initWithFrame:bounds];
     win.windowLevel = UIWindowLevelAlert + 10;
     win.backgroundColor = [UIColor clearColor];
     QMVOverlayVC *vc = [[QMVOverlayVC alloc] init];
     win.rootViewController = vc;
-    [win makeKeyAndVisible];
-    // 不抢 keyWindow：把 key 还给原窗口
-    if (key) [key makeKeyWindow];
+
+    // 关键：不 makeKeyAndVisible、不抢 keyWindow（Flutter/SceneDelegate 下会立刻失去显示）。
+    // 与已验证的 QMDeclutter 悬浮球一致：设 rootVC + win.hidden=NO 即可显示。
+    UIView *root = vc.view;  // 触发 loadView 建立 passthrough 根视图
+    win.hidden = NO;
     self.window = win;
-    UIView *root = vc.view;
 
     // 悬浮球（可拖动）
     CGFloat by = CGRectGetMidY(bounds) - kBall/2;
