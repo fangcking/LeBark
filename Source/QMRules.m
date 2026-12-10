@@ -255,13 +255,18 @@ static NSArray<NSDictionary *> *QMDefaultRuleDicts(void) {
         NSMutableDictionary *d = [self.discovered[i] mutableCopy];
         // 用 key（特征优先）去重，同一个板块的不同 cell 聚合
         if ([[d[@"key"] ?: d[@"class"] description] isEqualToString:key]) {
-            d[@"count"] = @([d[@"count"] unsignedIntegerValue] + 1);
-            if (text.length && ![d[@"text"] length]) d[@"text"] = text;
-            self.discovered[i] = d;
-            [self saveDiscovered];
+            NSUInteger c = [d[@"count"] unsignedIntegerValue] + 1;
+            // 只在整数千位变化时写盘（每 1000 次一次），避免主线程频繁 IO
+            if (c % 1000 == 0) {
+                d[@"count"] = @(c);
+                if (text.length && ![d[@"text"] length]) d[@"text"] = text;
+                self.discovered[i] = d;
+                [self saveDiscovered];
+            }
             return;
         }
     }
+    // 新增板块才写盘（种类有限，最多几十次）
     [self.discovered addObject:@{ @"class": cls, @"feature": feature ?: @"",
                                   @"key": key, @"text": text ?: @"", @"count": @1 }];
     [self saveDiscovered];
@@ -318,60 +323,129 @@ static void QMWalkAndHide(UIView *v, QMRules *rules, int depth, BOOL *changed) {
     for (UIView *sub in v.subviews) QMWalkAndHide(sub, rules, depth + 1, changed);
 }
 
-#pragma mark - cell 采集 + 白名单过滤（hook heightForRow）
+#pragma mark - cell 采集 + 白名单过滤
 
+// 设计要点（修复 10:12 的卡死 + 闪退）：
+//  1. 绝不在 heightForRow 里调用 cellForRow / 遍历子视图 / 写沙盒 —— 那会让主线程在
+//     每次高度计算时重入重建 cell，下拉刷新时直接卡死。
+//  2. 采集改到 cellForRow 环节（cell 本来就要创建），只做轻量记录。
+//  3. cell -> key 的映射缓存在关联对象上，heightForRow 只读这个缓存，O(1)。
+//  4. class_replaceMethod 的类型编码：CGFloat 在 arm64 是 double，必须用 "d@:@@"，
+//     之前写成 "C@:@@"（unsigned char）导致返回值错乱 → 崩溃。
+//
+// 说明：hook 的是 dataSource 的 cellForRow（创建 cell 时）+ delegate 的 heightForRow。
+// 两者都在 QQ音乐自己的 QM* 类上，且各 hook 一次。
+
+static char kQMCellKeyKey;   // 关联到 cell：该 cell 的白名单 key
+// indexPath -> key 缓存（per tableView）。height 查询只读它，绝不重建 cell。
+static NSMapTable<UITableView *, NSMutableDictionary *> *QMKeyCacheByTable;
 static NSMutableSet<NSString *> *QMHookedDelegates;
+static NSMutableSet<NSString *> *QMHookedDataSources;
 static NSMutableDictionary<NSString *, NSValue *> *QMOrigHeightIMP;
+static NSMutableDictionary<NSString *, NSValue *> *QMOrigCellIMP;
 
+// hook dataSource: tableView:cellForRowAtIndexPath: —— 轻量采集，不写盘（record 内部去重且低频写）
+static id QMDataSourceCellHook(id self, SEL _cmd, UITableView *tv, NSIndexPath *ip) {
+    // 用 NSInvocation 无法拿到编译器生成的 super，这里改走 method 的直接签名调用：
+    // 通过保存在 QMOrigCellIMP 里的原始 IMP 调用。
+    IMP orig = NULL;
+    NSString *clsName = NSStringFromClass([self class]);
+    NSValue *boxed = QMOrigCellIMP[clsName];
+    if (boxed) orig = (IMP)[boxed pointerValue];
+
+    UITableViewCell *cell = nil;
+    if (orig) {
+        cell = ((UITableViewCell *(*)(id, SEL, UITableView *, NSIndexPath *))orig)(self, _cmd, tv, ip);
+    }
+    if (!cell) return nil;
+
+    @try {
+        NSString *ccls = NSStringFromClass([cell class]);
+        if ([ccls hasPrefix:@"QM"] || [ccls hasPrefix:@"Channel"]) {
+            NSString *feature = QMFeatureInView(cell.contentView, 0);
+            NSString *key = QMKeyForCell(ccls, feature);
+            objc_setAssociatedObject(cell, &kQMCellKeyKey, key, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            // 按 indexPath 缓存，供 height 查询 O(1) 读取
+            if (!QMKeyCacheByTable) {
+                QMKeyCacheByTable = [NSMapTable weakToStrongObjectsMapTable];
+            }
+            NSMutableDictionary *byIndex = [QMKeyCacheByTable objectForKey:tv];
+            if (!byIndex) {
+                byIndex = [NSMutableDictionary dictionary];
+                [QMKeyCacheByTable setObject:byIndex forKey:tv];
+            }
+            if (ip) [byIndex setObject:key forKey:ip];
+            NSString *text = QMFindTextInView(cell.contentView, 0);
+            [[QMRules shared] recordCellClass:ccls feature:feature text:text];
+        }
+    } @catch (__unused NSException *e) {
+        // 采集失败绝不影响 cell 正常返回
+    }
+    return cell;
+}
+
+// hook delegate: tableView:heightForRowAtIndexPath: —— 只读关联缓存，绝不重建 cell
 static CGFloat QMHeightHook(id self, SEL _cmd, UITableView *tv, NSIndexPath *ip) {
-    NSString *key = NSStringFromClass([self class]);
-    NSValue *boxed = QMOrigHeightIMP[key];
+    NSString *clsName = NSStringFromClass([self class]);
+    NSValue *boxed = QMOrigHeightIMP[clsName];
     IMP orig = boxed ? (IMP)[boxed pointerValue] : NULL;
     CGFloat h = orig ? ((CGFloat (*)(id, SEL, UITableView *, NSIndexPath *))orig)(self, _cmd, tv, ip) : 0;
 
     QMRules *rules = [QMRules shared];
-    if (!rules.enabled) return h;
+    if (!rules.enabled || !rules.whitelistMode) return h;
 
     @try {
-        id ds = tv.dataSource;
-        if ([ds respondsToSelector:@selector(tableView:cellForRowAtIndexPath:)]) {
-            UITableViewCell *cell = [ds tableView:tv cellForRowAtIndexPath:ip];
-            NSString *cls = NSStringFromClass([cell class]);
-            NSString *feature = QMFeatureInView(cell.contentView, 0);
-            NSString *text = QMFindTextInView(cell.contentView, 0);
-            NSString *key = QMKeyForCell(cls, feature);
-            // 采集板块（仅 QQ音乐自己的 cell）
-            if ([cls hasPrefix:@"QM"] || [cls hasPrefix:@"Channel"]) {
-                [rules recordCellClass:cls feature:feature text:text];
-            }
-            // 白名单模式：key（特征优先）不在白名单 → 压缩高度
-            if (rules.whitelistMode && ![rules cellAllowed:key]) {
-                return 0.01;
-            }
-        }
+        // 只读 indexPath 缓存，绝不调用 cellForRow / 遍历 / 写盘。
+        NSString *key = [[QMKeyCacheByTable objectForKey:tv] objectForKey:ip];
+        if (key.length && ![rules cellAllowed:key]) return 0.01;
     } @catch (__unused NSException *e) {
         return h;
     }
     return h;
 }
 
-static void QMEnsureHeightHooked(UITableView *tv) {
-    id delegate = tv.delegate;
-    if (!delegate) return;
-    NSString *clsName = NSStringFromClass([delegate class]);
-    if (![clsName hasPrefix:@"QM"] || [clsName hasPrefix:@"QMDeclutter"]) return;
-    if (QMHookedDelegates && [QMHookedDelegates containsObject:clsName]) return;
-
-    SEL sel = @selector(tableView:heightForRowAtIndexPath:);
-    if (![delegate respondsToSelector:sel]) return;
+static void QMEnsureTableViewHooked(UITableView *tv) {
+    QMRules *rules = [QMRules shared];
+    if (!rules.whitelistMode) return;
 
     if (!QMHookedDelegates) QMHookedDelegates = [NSMutableSet set];
+    if (!QMHookedDataSources) QMHookedDataSources = [NSMutableSet set];
     if (!QMOrigHeightIMP) QMOrigHeightIMP = [NSMutableDictionary dictionary];
-    [QMHookedDelegates addObject:clsName];
+    if (!QMOrigCellIMP) QMOrigCellIMP = [NSMutableDictionary dictionary];
 
-    IMP orig = class_getMethodImplementation([delegate class], sel);
-    QMOrigHeightIMP[clsName] = [NSValue valueWithPointer:orig];
-    class_replaceMethod([delegate class], sel, (IMP)QMHeightHook, "C@:@@");
+    id delegate = tv.delegate;
+    if (delegate) {
+        NSString *dn = NSStringFromClass([delegate class]);
+        if ([dn hasPrefix:@"QM"] && ![dn hasPrefix:@"QMDeclutter"] &&
+            ![QMHookedDelegates containsObject:dn]) {
+            SEL sel = @selector(tableView:heightForRowAtIndexPath:);
+            if ([delegate respondsToSelector:sel]) {
+                // 用实例方法：先取本类实现（可能继承自父类），保存为 orig，
+                // class_replaceMethod 会在本类插入/替换，orig 保持原始实现。
+                Method m = class_getInstanceMethod([delegate class], sel);
+                IMP orig = method_getImplementation(m);
+                QMOrigHeightIMP[dn] = [NSValue valueWithPointer:orig];
+                class_replaceMethod([delegate class], sel, (IMP)QMHeightHook, "d@:@@");
+                [QMHookedDelegates addObject:dn];
+            }
+        }
+    }
+
+    id dataSource = tv.dataSource;
+    if (dataSource) {
+        NSString *sn = NSStringFromClass([dataSource class]);
+        if ([sn hasPrefix:@"QM"] && ![sn hasPrefix:@"QMDeclutter"] &&
+            ![QMHookedDataSources containsObject:sn]) {
+            SEL sel = @selector(tableView:cellForRowAtIndexPath:);
+            if ([dataSource respondsToSelector:sel]) {
+                Method m = class_getInstanceMethod([dataSource class], sel);
+                IMP orig = method_getImplementation(m);
+                QMOrigCellIMP[sn] = [NSValue valueWithPointer:orig];
+                class_replaceMethod([dataSource class], sel, (IMP)QMDataSourceCellHook, "@@:@@");
+                [QMHookedDataSources addObject:sn];
+            }
+        }
+    }
 }
 
 #pragma mark - 窗口 / 应用 / 还原
@@ -441,7 +515,7 @@ void QMRestoreAll(void) {
     [self qm_reloadData];
     NSString *cls = NSStringFromClass([self class]);
     if (![cls hasPrefix:@"QM"]) return;
-    QMEnsureHeightHooked(self);
+    QMEnsureTableViewHooked(self);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ QMApplyRules(); });
 }
 @end
