@@ -20,7 +20,7 @@ __attribute__((constructor)) static void QMVersionSpoofEntry(void) {
 
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         // observer 必须强引用持有，否则 addObserverForName 返回的 token 立即释放 → 收不到通知。
-        static id launchObs = nil, activeObs = nil;
+        static id launchObs __attribute__((unused)) = nil, activeObs __attribute__((unused)) = nil;
         launchObs = [nc addObserverForName:UIApplicationDidFinishLaunchingNotification
                                     object:nil queue:[NSOperationQueue mainQueue]
                                usingBlock:^(NSNotification *note) { tryPresent(); }];
