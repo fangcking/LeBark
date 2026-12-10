@@ -1,0 +1,8 @@
+Package: com.qmversionspoof.tweak
+Name: QMVersionSpoof
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Maintainer: QMVersionSpoof
+Author: QMVersionSpoof
+Section: Tweaks
+Description: 可配置 App 版本号（hook NSBundle 版本字段），悬浮面板随时改版本号，重启生效。仅提供 dylib，通过 TrollFools 注入使用。

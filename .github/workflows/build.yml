@@ -1,0 +1,82 @@
+name: Build QMVersionSpoof Dylib
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ qmvspoof-build ]
+
+jobs:
+  build:
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: qmvspoof-build
+
+      - name: Install Theos and iOS SDK
+        uses: waruhachi/theos-action@v2.6.5
+        with:
+          theos-src: 'theos/theos'
+          theos-branch: 'master'
+          sdks-src: 'theos/sdks'
+          sdks-branch: 'master'
+          libgcuniversal: 'false'
+          altlist: 'false'
+          remotelog: 'false'
+          comet: 'false'
+          orion: 'false'
+          shook: 'false'
+
+      - name: Brew GNU make
+        run: brew install make
+
+      - name: Build dylib
+        run: |
+          export PATH="/opt/homebrew/opt/make/libexec/gnubin:/usr/local/opt/make/libexec/gnubin:$PATH"
+          set +e
+          make clean
+          make FINALPACKAGE=1 2>&1 | tee build.log
+          STATUS=${PIPESTATUS[0]}
+          if [ "$STATUS" -ne 0 ]; then
+            echo "===== 编译错误标注 ====="
+            grep -iE "error:|fatal error|undefined symbols|ld: error" build.log | sed 's/^/::error title=编译错误::/' || true
+            echo "===== 日志末尾 100 行 ====="
+            tail -n 100 build.log
+            exit "$STATUS"
+          fi
+          echo "===== 产物 ====="
+          find .theos -name 'QMVersionSpoof.dylib' -ls
+
+      - name: Collect dylib
+        id: dylib
+        run: |
+          set -e
+          DYLIB=$(find .theos -name 'QMVersionSpoof.dylib' | head -n 1)
+          test -n "$DYLIB"
+          cp "$DYLIB" QMVersionSpoof.dylib
+          ls -lh QMVersionSpoof.dylib
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QMVersionSpoof-DYLIB
+          path: QMVersionSpoof.dylib
+          if-no-files-found: error
+
+      - name: Publish dylib to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          TAG="qmvspoof-latest"
+          gh release delete "$TAG" --yes >/dev/null 2>&1 || true
+          git tag -f "$TAG" >/dev/null 2>&1 || true
+          git push -f origin "$TAG" >/dev/null 2>&1 || true
+          gh release create "$TAG" QMVersionSpoof.dylib \
+            --title "QMVersionSpoof 可配置版本号（dylib 注入）" \
+            --notes "v1.0：hook NSBundle 的 CFBundleShortVersionString/CFBundleVersion，让 package_info_plus 把配置版本号上报给服务器。默认关闭不干预；悬浮球 V 面板填版本号/构建号、开启用、保存后重启 App 生效。仅交付 dylib。" \
+            --target "$GITHUB_SHA"
+          echo "DYLIB 直链： https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/QMVersionSpoof.dylib"
