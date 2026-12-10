@@ -209,15 +209,16 @@ static UIView *QMClickableAncestor(UIView *v) {
 }
 
 // 在子树里按关键字找 label，返回其可点击祖先（找不到可点击祖先则退化到 label 本身）。
-static UIView *QMAnchorViewByText(UIView *root, NSArray<NSString *> *keywords, CGFloat maxY) {
+static UIView *QMAnchorViewByTextInRange(UIView *root, NSArray<NSString *> *keywords, CGFloat minY, CGFloat maxY) {
     NSMutableArray<UILabel *> *labels = [NSMutableArray array];
     NSMutableArray<UIImageView *> *images = [NSMutableArray array];
     QMSubtree(root, labels, images);
-    // 精确匹配优先，其次包含匹配
+    // 精确匹配优先，其次包含匹配；同区间内取 y 最小（最靠上）的候选
     for (NSInteger pass = 0; pass < 2; pass++) {
         for (UILabel *l in labels) {
             if (!l.text.length) continue;
             CGRect f = QMFrameIn(l, root);
+            if (minY > 0 && f.origin.y < minY) continue;
             if (maxY > 0 && f.origin.y > maxY) continue;
             for (NSString *k in keywords) {
                 BOOL hit = pass == 0 ? [l.text isEqualToString:k]
@@ -230,6 +231,11 @@ static UIView *QMAnchorViewByText(UIView *root, NSArray<NSString *> *keywords, C
         }
     }
     return nil;
+}
+
+// 旧调用（不限 y 下界）保留兼容。
+static UIView *QMAnchorViewByText(UIView *root, NSArray<NSString *> *keywords, CGFloat maxY) {
+    return QMAnchorViewByTextInRange(root, keywords, 0, maxY);
 }
 
 // 三张卡片的锚点：直接用已按位置排序的 tileViews，不再依赖文字顺序。
@@ -277,17 +283,42 @@ static void QMAnchorEntrances(QMShellData *data, UIView *root) {
     }
     data.settingAnchor = settingBest;
 
-    NSArray<UIView *> *tiles = data.tileViews ?: @[];
-    if (tiles.count > 0) data.likeAnchor = QMClickableAncestor(tiles[0]) ?: tiles[0];
-    if (tiles.count > 1) data.recentAnchor = QMClickableAncestor(tiles[1]) ?: tiles[1];
-    if (tiles.count > 2) data.purchasedAnchor = QMClickableAncestor(tiles[2]) ?: tiles[2];
+    // 三个主入口（真机红框确认）：收藏(心形) / 已购(购物袋) / 最近播放(标题行)。
+    // 注意：这三个绝不是 tileViews——tileViews 是"最近播放"标题下面的三张封面
+    // 卡片（已播歌曲/歌单/歌单），旧版错误地把它当喜欢/最近/已购，所以点错。
+    // 新逻辑：按文案锚到红框里的 label/图标；收藏/已购限 y<445，最近播放限 y<500。
+    data.likeAnchor      = QMAnchorViewByTextInRange(root, @[@"收藏"], 350, 445);
+    data.purchasedAnchor = QMAnchorViewByTextInRange(root, @[@"已购", @"已购买"], 350, 445);
+    data.recentAnchor    = QMAnchorViewByTextInRange(root, @[@"最近播放", @"最近"], 445, 515);
 
-    // 会员中心 / 新建歌单 / 自建歌单 / 收藏歌单：按各自专属文案锚定，
-    // 只在页面加载结构完整时做一次；之后点击直接用对象，不再现场搜索。
+    // 图标兜底：若文案锚定失败（图标+文字分属不同 view），在心形/购物袋位置
+    // 找可点击图标。y 430~530 是红框图标区，按 x 左/右区分收藏与已购。
+    if (!data.likeAnchor || !data.purchasedAnchor) {
+        NSMutableArray<UIView *> *aAll = [NSMutableArray array];
+        NSMutableArray<UILabel *> *aL = [NSMutableArray array];
+        NSMutableArray<UIImageView *> *aI = [NSMutableArray array];
+        QMCollectViews(root, aL, aI, aAll, 0);
+        UIView *left = nil, *right = nil;
+        CGFloat W = root.bounds.size.width;
+        for (UIView *v in aAll) {
+            CGRect f = QMFrameIn(v, root);
+            if (f.origin.y < 425 || f.origin.y > 500) continue;
+            if (f.size.width < 30 || f.size.width > 120) continue;
+            BOOL act = [v isKindOfClass:[UIControl class]] || v.gestureRecognizers.count > 0;
+            if (!act) continue;
+            if (CGRectGetMidX(f) < W * 0.5) { if (!left || f.origin.y < QMFrameIn(left, root).origin.y) left = v; }
+            else                            { if (!right || f.origin.y < QMFrameIn(right, root).origin.y) right = v; }
+        }
+        if (!data.likeAnchor && left) data.likeAnchor = left;
+        if (!data.purchasedAnchor && right) data.purchasedAnchor = right;
+    }
+
+    // 会员中心 / 新建歌单 / 自建歌单 / 收藏歌单：按各自专属文案锚定。
+    // 自建/收藏歌单在同一行，用文案+子串精确定位（见 QMLabelPointForKeyword）。
     data.memberAnchor = QMAnchorViewByText(root, @[@"会员中心", @"绿钻会员"], 400);
     data.createPlaylistAnchor = QMAnchorViewByText(root, @[@"新建歌单", @"创建歌单", @"导入歌单", @"+ 新建歌单"], 0);
-    data.selfPlaylistAnchor = QMAnchorViewByText(root, @[@"自建歌单", @"我的歌单"], 0);
-    data.favPlaylistAnchor = QMAnchorViewByText(root, @[@"收藏歌单", @"我喜欢的音乐"], 0);
+    data.selfPlaylistAnchor = QMAnchorViewByText(root, @[@"自建歌单"], 0);
+    data.favPlaylistAnchor = QMAnchorViewByText(root, @[@"收藏歌单"], 0);
 }
 
 #pragma mark - 数据提取
@@ -1009,19 +1040,16 @@ static BOOL QMTapAnchor(UIView *anchor) {
     NSArray<UIView *> *tiles = d.tileViews;
     BOOL done = NO;
     switch (sender.tag) {
-        case 1:  // 喜欢
+        case 1:  // 收藏（红框心形，不是封面卡片）
             done = QMTapAnchor(d.likeAnchor);
-            if (!done) done = QMForwardTapToTile(tiles, 0);
-            if (!done) done = QMForwardTapToKeywords(@[@"我喜欢的音乐", @"喜欢的音乐"]);
+            if (!done) done = QMForwardTapToKeywords(@[@"收藏"]);
             break;
-        case 2:  // 最近
+        case 2:  // 最近播放（红框标题行）
             done = QMTapAnchor(d.recentAnchor);
-            if (!done) done = QMForwardTapToTile(tiles, 1);
-            if (!done) done = QMForwardTapToKeywords(@[@"最近播放"]);
+            if (!done) done = QMForwardTapToKeywords(@[@"最近播放", @"最近"]);
             break;
-        case 3:  // 已购
+        case 3:  // 已购（红框购物袋）
             done = QMTapAnchor(d.purchasedAnchor);
-            if (!done) done = QMForwardTapToTile(tiles, 2);
             if (!done) done = QMForwardTapToKeywords(@[@"已购买", @"已购"]);
             break;
         case 4:  // 会员中心
