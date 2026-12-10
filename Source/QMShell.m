@@ -124,6 +124,10 @@ static UIImage *QMSnapshotView(UIView *v) {
     return img;
 }
 
+// 前置声明（定义在下方，QMLargestImageView 会用到）
+static BOOL QMTemplateImage(UIImageView *iv);
+static CGRect QMFrameIn(UIView *v, UIView *root);
+
 // 在一个容器里取面积最大的图片控件（通常是真实的头像/封面，而不是小图标）
 static UIImageView *QMLargestImageView(UIView *root) {
     NSMutableArray<UILabel *> *labels = [NSMutableArray array];
