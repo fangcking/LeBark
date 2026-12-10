@@ -1,6 +1,7 @@
 #import "QMShell.h"
 #import "QMTouchEngine.h"
 #import <objc/runtime.h>
+#import <math.h>
 
 @class QMShellView;
 @class QMShellData;
@@ -15,7 +16,8 @@ static QMShellData *QMShellCurrentData;
 @property (nonatomic, copy) NSString *nickname;
 @property (nonatomic, copy) NSString *vipText;
 @property (nonatomic, strong) UIImage *avatar;
-@property (nonatomic, strong) NSArray<UIImage *> *covers;
+// 固定 3 槽位：有效 UIImage 或 NSNull（官方无封面）。按槽位对齐卡片，避免缺图时索引错位。
+@property (nonatomic, strong) NSArray<id> *covers;
 @property (nonatomic, strong) NSArray<NSString *> *tileTexts;
 @property (nonatomic, strong) NSArray<NSString *> *allTexts;
 // 官方视图引用：点击直接转发到对应卡片；封面用官方视图截图，避免异步图抓不到。
@@ -56,12 +58,20 @@ static QMShellData *QMMergeShellData(QMShellData *fresh, QMShellData *stored) {
     if (!fresh.createPlaylistAnchor) fresh.createPlaylistAnchor = stored.createPlaylistAnchor;
     if (!fresh.selfPlaylistAnchor) fresh.selfPlaylistAnchor = stored.selfPlaylistAnchor;
     if (!fresh.favPlaylistAnchor) fresh.favPlaylistAnchor = stored.favPlaylistAnchor;
-    if (fresh.covers.count < 3 && stored.covers.count) {
+    // 按槽位合并：某一格没抓到图，沿用上次同格的图，既保留异步加载结果又不串行错位。
+    if (stored.covers.count) {
         NSMutableArray *merged = [fresh.covers mutableCopy] ?: [NSMutableArray array];
-        for (UIImage *img in stored.covers) {
-            if (merged.count >= 3) break;
-            if (![merged containsObject:img]) [merged addObject:img];
+        for (NSInteger i = 0; i < 3; i++) {
+            id slot = i < merged.count ? merged[i] : [NSNull null];
+            if (![slot isKindOfClass:[UIImage class]] && i < stored.covers.count) {
+                id old = stored.covers[i];
+                if ([old isKindOfClass:[UIImage class]]) {
+                    while (merged.count <= i) [merged addObject:[NSNull null]];
+                    merged[i] = old;
+                }
+            }
         }
+        while (merged.count < 3) [merged addObject:[NSNull null]];
         fresh.covers = merged;
     }
     return fresh;
@@ -131,6 +141,42 @@ static UIImage *QMVisibleImage(UIImageView *iv) {
     @try { frame = [iv valueForKey:@"currentFrame"]; } @catch (__unused NSException *e) {}
     if ([frame isKindOfClass:[UIImage class]]) return frame;
     return nil;
+}
+
+// 判断一张图是不是"灰色占位图"（官方异步图未加载完时的默认灰块）。
+// 缩到 6x6 采样：色彩变化极小且整体偏中性灰 → 视为无封面，改用语义图标。
+static BOOL QMImageIsGrayPlaceholder(UIImage *img) {
+    if (!img) return YES;
+    CGSize s = CGSizeMake(6, 6);
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.opaque = YES;
+    fmt.scale = 1;
+    UIImage *tiny = [[[UIGraphicsImageRenderer alloc] initWithBounds:CGRectMake(0, 0, s.width, s.height) format:fmt]
+        imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            [img drawInRect:CGRectMake(0, 0, s.width, s.height)];
+        }];
+    CGImageRef cg = tiny.CGImage;
+    if (!cg) return YES;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef c = CGBitmapContextCreate(NULL, 6, 6, 8, 0, cs, kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(cs);
+    if (!c) return NO;
+    CGContextDrawImage(c, CGRectMake(0, 0, 6, 6), cg);
+    unsigned char *px = CGBitmapContextGetData(c);
+    CGFloat minSat = 1, maxSat = 0, minL = 1, maxL = 0;
+    for (int i = 0; i < 36; i++) {
+        CGFloat r = px[i * 4] / 255.0, g = px[i * 4 + 1] / 255.0, b = px[i * 4 + 2] / 255.0;
+        CGFloat mx = MAX(r, MAX(g, b)), mn = MIN(r, MIN(g, b));
+        CGFloat sat = mx - mn;
+        minSat = MIN(minSat, sat); maxSat = MAX(maxSat, sat);
+        minL = MIN(minL, mx); maxL = MAX(maxL, mx);
+    }
+    CGContextRelease(c);
+    // 几乎无彩色 + 亮度集中（纯灰/浅灰块）→ 占位
+    BOOL lowSat = (maxSat < 0.06);
+    BOOL flat = (maxL - minL < 0.10);
+    BOOL grayRange = (minL > 0.55 && maxL < 0.98);
+    return lowSat && flat && grayRange;
 }
 
 // 官方视图直接渲染成图：不管 image / layer.contents / currentFrame 怎么存，
@@ -498,23 +544,26 @@ static QMShellData *QMExtractData(UIView *root) {
         CGRect fa = QMFrameIn(a, root), fb = QMFrameIn(b, root);
         return fa.origin.x < fb.origin.x ? NSOrderedAscending : NSOrderedDescending;
     }];
-    NSMutableArray<UIImage *> *covers = [NSMutableArray array];
-    // 第一优先：把官方卡片里的图片控件直接渲染成图，彻底绕开异步 image 抓取失败。
-    for (UIView *box in data.tileViews) {
-        if (covers.count >= 3) break;
+    // 固定 3 槽位，槽位 i 对应第 i 张卡片；缺图放 NSNull 让自绘层画语义图标。
+    // 关键：官方"喜欢/已播歌曲"那张本就没有封面，绝不能把后面的图前移占位（会串行）。
+    NSMutableArray *covers = [NSMutableArray arrayWithObjects:[NSNull null], [NSNull null], [NSNull null], nil];
+    for (NSInteger i = 0; i < 3 && i < (NSInteger)data.tileViews.count; i++) {
+        UIView *box = data.tileViews[i];
         UIImageView *iv = QMLargestImageView(box);
-        UIImage *snap = QMSnapshotView(iv) ?: QMSnapshotView(box);
-        if (!snap && iv) snap = QMVisibleImage(iv);
-        if (snap) [covers addObject:snap];
+        UIImage *real = iv ? QMVisibleImage(iv) : nil;
+        if (real && real.size.width >= 40 && !QMImageIsGrayPlaceholder(real)) covers[i] = real;
     }
-    // 兜底：沿用原位图提取 + 同列去重。
-    NSInteger lastX = -1000;
-    for (UIImageView *iv in coverCands) {
-        if (covers.count >= 3) break;
-        CGRect f = QMFrameIn(iv, root);
-        if (fabs(f.origin.x - lastX) < 40) continue;
-        UIImage *img = QMVisibleImage(iv);
-        if (img) { [covers addObject:img]; lastX = f.origin.x; }
+    // 槽位补齐：仍为空的，按卡片 x 坐标在候选中找同列的真实图（不去重前移）。
+    for (NSInteger i = 0; i < 3; i++) {
+        if ([covers[i] isKindOfClass:[UIImage class]]) continue;
+        if (i >= (NSInteger)data.tileViews.count) continue;
+        CGRect bf = QMFrameIn(data.tileViews[i], root);
+        for (UIImageView *iv in coverCands) {
+            CGRect f = QMFrameIn(iv, root);
+            if (fabs(f.origin.x - bf.origin.x) > 45) continue;
+            UIImage *img = QMVisibleImage(iv);
+            if (img && !QMImageIsGrayPlaceholder(img)) { covers[i] = img; break; }
+        }
     }
     data.covers = covers;
 
@@ -851,7 +900,7 @@ static BOOL QMForwardSettingsTap(void) {
     return self;
 }
 
-- (UIButton *)tileAtX:(CGFloat)x y:(CGFloat)y width:(CGFloat)w title:(NSString *)title count:(NSString *)count image:(UIImage *)image tag:(NSInteger)tag {
+- (UIButton *)tileAtX:(CGFloat)x y:(CGFloat)y width:(CGFloat)w title:(NSString *)title count:(NSString *)count image:(UIImage *)image tag:(NSInteger)tag symbol:(NSString *)symbol {
     UIView *card = [[UIView alloc] initWithFrame:CGRectMake(x, y, w, 148)];
     card.backgroundColor = [UIColor whiteColor];
     card.layer.cornerRadius = 14;
@@ -863,7 +912,34 @@ static BOOL QMForwardSettingsTap(void) {
     cover.layer.cornerRadius = 10;
     cover.clipsToBounds = YES;
     cover.backgroundColor = [UIColor colorWithWhite:0.9 alpha:1];
-    cover.image = image;
+    if (image && !QMImageIsGrayPlaceholder(image)) {
+        cover.image = image;
+    } else {
+        // 官方无封面（喜欢那张本就没有图）→ 用彩色渐变 + 语义图标，不再是灰块。
+        CAGradientLayer *grad = [CAGradientLayer layer];
+        grad.frame = cover.bounds;
+        NSArray *cols;
+        UIColor *ico;
+        switch (tag) {
+            case 1: cols = @[(id)[UIColor colorWithRed:1.0 green:0.42 blue:0.48 alpha:1].CGColor,
+                             (id)[UIColor colorWithRed:0.95 green:0.64 blue:0.55 alpha:1].CGColor];
+                    ico = [UIColor whiteColor]; break;
+            case 3: cols = @[(id)[UIColor colorWithRed:0.98 green:0.72 blue:0.30 alpha:1].CGColor,
+                             (id)[UIColor colorWithRed:1.0 green:0.86 blue:0.52 alpha:1].CGColor];
+                    ico = [UIColor whiteColor]; break;
+            default:cols = @[(id)[UIColor colorWithRed:0.42 green:0.62 blue:0.95 alpha:1].CGColor,
+                             (id)[UIColor colorWithRed:0.62 green:0.78 blue:0.98 alpha:1].CGColor];
+                    ico = [UIColor whiteColor]; break;
+        }
+        grad.colors = cols;
+        [cover.layer insertSublayer:grad atIndex:0];
+        UIImageView *glyph = [[UIImageView alloc] initWithFrame:CGRectMake((cover.bounds.size.width - 40) / 2,
+                                                                            (cover.bounds.size.height - 40) / 2, 40, 40)];
+        glyph.image = [UIImage systemImageNamed:symbol ?: @"music.note"];
+        glyph.contentMode = UIViewContentModeScaleAspectFit;
+        glyph.tintColor = ico;
+        [cover addSubview:glyph];
+    }
     [card addSubview:cover];
 
     UILabel *name = [[UILabel alloc] initWithFrame:CGRectMake(10, w + 6, w - 20, 18)];
@@ -983,9 +1059,12 @@ static BOOL QMForwardSettingsTap(void) {
     // 三卡片
     CGFloat gap = 12;
     CGFloat cw = (W - pad * 2 - gap * 2) / 3;
-    [self tileAtX:pad y:y width:cw title:@"喜欢" count:@"1" image:d.covers.count > 0 ? d.covers[0] : nil tag:1];
-    [self tileAtX:pad + cw + gap y:y width:cw title:@"最近" count:@"100" image:d.covers.count > 1 ? d.covers[1] : nil tag:2];
-    [self tileAtX:pad + (cw + gap) * 2 y:y width:cw title:@"已购" count:@"40" image:d.covers.count > 2 ? d.covers[2] : nil tag:3];
+    UIImage *cov1 = d.covers.count > 0 && [d.covers[0] isKindOfClass:[UIImage class]] ? d.covers[0] : nil;
+    UIImage *cov2 = d.covers.count > 1 && [d.covers[1] isKindOfClass:[UIImage class]] ? d.covers[1] : nil;
+    UIImage *cov3 = d.covers.count > 2 && [d.covers[2] isKindOfClass:[UIImage class]] ? d.covers[2] : nil;
+    [self tileAtX:pad y:y width:cw title:@"喜欢" count:@"1" image:cov1 tag:1 symbol:@"heart.fill"];
+    [self tileAtX:pad + cw + gap y:y width:cw title:@"最近" count:@"100" image:cov2 tag:2 symbol:@"clock.fill"];
+    [self tileAtX:pad + (cw + gap) * 2 y:y width:cw title:@"已购" count:@"40" image:cov3 tag:3 symbol:@"bag.fill"];
     y += 148 + 22;
 
     // 歌单入口：做成真按钮，分别切到官方自建歌单 / 收藏歌单
@@ -1255,7 +1334,9 @@ static void QMMyViewDidAppearHook(id self, SEL _cmd, BOOL animated) {
     [s appendFormat:@"昵称: %@\n", d.nickname ?: @"-"];
     [s appendFormat:@"VIP : %@\n", d.vipText ?: @"-"];
     [s appendFormat:@"头像: %@\n", d.avatar ? @"已取到" : @"未取到"];
-    [s appendFormat:@"封面: %lu 张\n", (unsigned long)d.covers.count];
+    NSUInteger validCovers = 0;
+    for (id c in d.covers) if ([c isKindOfClass:[UIImage class]]) validCovers++;
+    [s appendFormat:@"封面: %lu 张（3 槽位，缺图用语义图标）\n", (unsigned long)validCovers];
     [s appendFormat:@"Tile 文字: %@\n", [d.tileTexts componentsJoinedByString:@" | "]];
     [s appendFormat:@"全部文字(前40): %@\n", [[d.allTexts subarrayWithRange:NSMakeRange(0, MIN(40, d.allTexts.count))] componentsJoinedByString:@" | "]];
 
