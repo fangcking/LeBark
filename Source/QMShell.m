@@ -23,6 +23,10 @@ static void QMCollectViews(UIView *v,
                            NSMutableArray<UIView *> *all,
                            int depth) {
     if (!v || depth > 14) return;
+    // 关键：跳过我们自己的自绘覆盖层，否则点击转发/数据提取都会命中自绘层的假控件，
+    // 造成「自绘按钮 → 转发 → 又点自绘按钮」无限递归而闪退。
+    NSString *cls = NSStringFromClass([v class]);
+    if ([cls rangeOfString:@"QMShellView"].location != NSNotFound) return;
     [all addObject:v];
     if ([v isKindOfClass:[UILabel class]]) {
         UILabel *l = (UILabel *)v;
@@ -38,11 +42,6 @@ static void QMCollectViews(UIView *v,
 static BOOL QMClassContains(UIView *v, NSString *fragment) {
     NSString *cls = NSStringFromClass([v class]);
     return [cls rangeOfString:fragment options:NSCaseInsensitiveSearch].location != NSNotFound;
-}
-
-static UIView *QMFindFirst(NSArray<UIView *> *views, NSString *fragment) {
-    for (UIView *v in views) if (QMClassContains(v, fragment)) return v;
-    return nil;
 }
 
 static NSArray<UIView *> *QMFindAll(NSArray<UIView *> *views, NSString *fragment) {
@@ -209,30 +208,40 @@ static QMShellData *QMExtractData(UIView *root) {
 #pragma mark - 点击转发：把事件送回官方对应控件
 
 static void QMInvokeControl(UIView *v) {
+    if (!v) return;
+    // 1) UIControl：用公开 API 触发
     if ([v isKindOfClass:[UIControl class]]) {
         UIControl *c = (UIControl *)v;
-        [c sendActionsForControlEvents:UIControlEventTouchUpInside];
+        if (c.enabled) {
+            @try { [c sendActionsForControlEvents:UIControlEventTouchUpInside]; } @catch (__unused NSException *e) {}
+        }
         return;
     }
-    // 找手势识别器的 target/action
+    // 2) 手势识别器：不碰私有 _targets（iOS 私有结构会崩）。
+    //    只用公开属性 + NSInvocation 探测签名，安全调用。
     for (UIGestureRecognizer *g in v.gestureRecognizers) {
-        NSArray *targets = [g valueForKey:@"_targets"];
-        for (id t in targets) {
-            id target = [t valueForKey:@"_target"];
-            NSString *selName = [t valueForKey:@"_action"];
+        @try {
+            id target = [g valueForKey:@"target"];
+            NSString *selName = [g valueForKey:@"action"];
             if (!target || !selName) continue;
             SEL sel = NSSelectorFromString(selName);
-            if ([target respondsToSelector:sel]) {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-                [target performSelector:sel withObject:g];
-#pragma clang diagnostic pop
-                return;
+            if (![target respondsToSelector:sel]) continue;
+            NSMethodSignature *sig = [target methodSignatureForSelector:sel];
+            if (!sig || sig.numberOfArguments > 3) continue;
+            NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+            inv.selector = sel;
+            if (sig.numberOfArguments == 3) {
+                id arg = g;
+                [inv setArgument:&arg atIndex:2];
             }
-        }
+            [inv invoke];
+            return;
+        } @catch (__unused NSException *e) { /* 签名不符就跳过，绝不崩 */ }
     }
-    // 再向父视图找一层
-    if (v.superview && v.superview != v) QMInvokeControl(v.superview);
+    // 3) 只向父视图再找一层，避免深层递归
+    if (v.superview && v.superview != v && ![v.superview isKindOfClass:[UIWindow class]]) {
+        QMInvokeControl(v.superview);
+    }
 }
 
 // 在官方视图树里找含关键字的文字，然后触发它所在的控件
@@ -471,7 +480,9 @@ static void QMForwardTapToText(NSString *keyword) {
 }
 
 - (void)settingTapped {
-    QMForwardTapToText(@"设置");
+    // 官方设置是图标不是文字，转发抓不到。改为收起自绘层露出官方页面，
+    // 用户可直接点官方设置/搜索/数字专辑；点悬浮球「重新检测」恢复简洁版。
+    [QMShell toggleShell];
 }
 
 @end
@@ -576,6 +587,15 @@ static void QMMyViewDidAppearHook(id self, SEL _cmd, BOOL animated) {
     }
     QMShellData *data = QMExtractData(vc.view);
     [QMShellOverlay applyData:data];
+}
+
++ (void)toggleShell {
+    if (QMShellOverlay && QMShellOverlay.superview) {
+        [QMShellOverlay removeFromSuperview];
+    } else {
+        UIViewController *vc = [QMShell hostViewController];
+        if (vc) QMAttachShell(vc);
+    }
 }
 
 + (NSString *)debugDescriptionOfMyPage {
