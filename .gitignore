@@ -2,3 +2,6 @@ QMDeclutter.dylib
 .theos/
 packages/
 build.log
+run*.json
+runs.json
+rel.json
