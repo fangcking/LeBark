@@ -173,9 +173,11 @@ static BOOL QMImageIsGrayPlaceholder(UIImage *img) {
     }
     CGContextRelease(c);
     // 几乎无彩色 + 亮度集中（纯灰/浅灰块）→ 占位
-    BOOL lowSat = (maxSat < 0.06);
-    BOOL flat = (maxL - minL < 0.10);
-    BOOL grayRange = (minL > 0.55 && maxL < 0.98);
+    BOOL lowSat = (maxSat < 0.08);
+    // 官方占位图可能是灰渐变（亮度跨度较大），放宽 flat 阈值；否则"喜欢"的灰渐变
+    // 会被当成真封面显示成灰块。仍要求低饱和 + 中性灰范围，不会误伤彩色封面。
+    BOOL flat = (maxL - minL < 0.50);
+    BOOL grayRange = (minL > 0.25 && maxL < 0.99);
     return lowSat && flat && grayRange;
 }
 
@@ -867,15 +869,32 @@ static BOOL QMForwardVipTap(void) {
     return NO;
 }
 
-// 设置齿轮：只对加载时锚定的官方菜单对象发一次真实触摸。
-// 不再用硬编码坐标 (W-35,85) 兜底——那个点正好压在装扮图标上，是"先跳装扮中心"的根源。
-// 锚点为空时宁可不动作（静默跳过），也绝不猜坐标误触，符合"稳定优先"。
+// 设置齿轮：锚定对象 QMMyTabSettingView 的点击由它自身的手势/action 处理，
+// 合成真实触摸有时不吃（v1.5 只发触摸 → 无效）。改为先对锚点"自身"触发
+// UIControl action / tap 手势（QMInvokeViewActions 不沿祖先冒泡，避免误触父容器的
+// 装扮手势；QMInvokeGesture 只触发第一个 target，避免 v1.4 的连跳两页），
+// 再退化到真实触摸覆盖自定义 touchesEnded。绝不用硬编码坐标兜底。
 static BOOL QMForwardSettingsTap(void) {
     UIViewController *vc = [QMShell hostViewController];
     if (!vc || !vc.view) return NO;
     UIView *anchor = QMShellCurrentData.settingAnchor;
     if (!anchor || !anchor.window) return NO;
+    if (QMInvokeViewActions(anchor) > 0) return YES;
     return QMTapOfficialView(anchor, NULL);
+}
+
+// 自建/收藏歌单：整行只有一个 UIButton（诊断 0,595 430x35），左右 tab 靠
+// 触点 x 坐标区分。sendActions（无坐标）和 cell didSelect 都判不出左右 → 切不了。
+// 唯一正确路径：用关键词在官方 label 内的精确横坐标，发"带坐标"的真实触摸，
+// 让官方 UIButton 的 action 从 event 里读到正确的 x。绝不走 QMInvokeControl。
+static BOOL QMTapPlaylistTab(UIView *anchor, NSString *keyword) {
+    if (!anchor || !anchor.window) return NO;
+    CGPoint p = CGPointZero;
+    BOOL got = [anchor isKindOfClass:[UILabel class]] &&
+               QMLabelPointForKeyword((UILabel *)anchor, keyword, &p);
+    if (got && QMTapAtWindowPoint(p)) return YES;
+    if (QMTapOfficialView(anchor, NULL)) return YES;
+    return QMForwardTapToKeywords(@[keyword]);
 }
 
 #pragma mark - 自绘视图
@@ -1059,7 +1078,9 @@ static BOOL QMForwardSettingsTap(void) {
     // 三卡片
     CGFloat gap = 12;
     CGFloat cw = (W - pad * 2 - gap * 2) / 3;
-    UIImage *cov1 = d.covers.count > 0 && [d.covers[0] isKindOfClass:[UIImage class]] ? d.covers[0] : nil;
+    // "喜欢"入口官方只有 40x40 图标、没有封面，抓到的都是灰渐变块；
+    // 强制用语义图标（红渐变+心形），绝不用抓来的图，否则又是灰方块。
+    UIImage *cov1 = nil;
     UIImage *cov2 = d.covers.count > 1 && [d.covers[1] isKindOfClass:[UIImage class]] ? d.covers[1] : nil;
     UIImage *cov3 = d.covers.count > 2 && [d.covers[2] isKindOfClass:[UIImage class]] ? d.covers[2] : nil;
     [self tileAtX:pad y:y width:cw title:@"喜欢" count:@"1" image:cov1 tag:1 symbol:@"heart.fill"];
@@ -1165,13 +1186,11 @@ static BOOL QMTapAnchorReliable(UIView *anchor) {
             done = QMTapAnchorReliable(d.createPlaylistAnchor);
             if (!done) done = QMForwardTapToKeywords(@[@"新建歌单", @"创建歌单"]);
             break;
-        case 6:  // 自建歌单
-            done = QMTapAnchorReliable(d.selfPlaylistAnchor);
-            if (!done) done = QMForwardTapToKeywords(@[@"自建歌单", @"我的歌单"]);
+        case 6:  // 自建歌单：靠触点 x 区分的 tab，必须带精确坐标
+            done = QMTapPlaylistTab(d.selfPlaylistAnchor, @"自建歌单");
             break;
-        case 7:  // 收藏歌单
-            done = QMTapAnchorReliable(d.favPlaylistAnchor);
-            if (!done) done = QMForwardTapToKeywords(@[@"收藏歌单", @"我喜欢的音乐"]);
+        case 7:  // 收藏歌单：同上
+            done = QMTapPlaylistTab(d.favPlaylistAnchor, @"收藏歌单");
             break;
         default: break;
     }

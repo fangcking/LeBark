@@ -1,4 +1,4 @@
+QMDeclutter.dylib
 .theos/
 packages/
-*.log
-.DS_Store
+build.log
