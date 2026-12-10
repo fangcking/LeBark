@@ -920,13 +920,15 @@ static BOOL QMTapPlaylistTab(UIView *anchor, NSString *keyword) {
 }
 
 - (UIButton *)tileAtX:(CGFloat)x y:(CGFloat)y width:(CGFloat)w title:(NSString *)title count:(NSString *)count image:(UIImage *)image tag:(NSInteger)tag symbol:(NSString *)symbol {
-    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(x, y, w, 148)];
+    CGFloat coverSide = w - 12;                      // 封面几乎铺满卡片宽度（简洁版观感）
+    CGFloat cardH = coverSide + 48;                  // 封面 + 标题行高度，自适应
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(x, y, w, cardH)];
     card.backgroundColor = [UIColor whiteColor];
     card.layer.cornerRadius = 14;
     card.clipsToBounds = YES;
     [_scroll addSubview:card];
 
-    UIImageView *cover = [[UIImageView alloc] initWithFrame:CGRectMake(10, 10, w - 20, w - 20)];
+    UIImageView *cover = [[UIImageView alloc] initWithFrame:CGRectMake(6, 6, coverSide, coverSide)];
     cover.contentMode = UIViewContentModeScaleAspectFill;
     cover.layer.cornerRadius = 10;
     cover.clipsToBounds = YES;
@@ -952,8 +954,8 @@ static BOOL QMTapPlaylistTab(UIView *anchor, NSString *keyword) {
         }
         grad.colors = cols;
         [cover.layer insertSublayer:grad atIndex:0];
-        UIImageView *glyph = [[UIImageView alloc] initWithFrame:CGRectMake((cover.bounds.size.width - 40) / 2,
-                                                                            (cover.bounds.size.height - 40) / 2, 40, 40)];
+        UIImageView *glyph = [[UIImageView alloc] initWithFrame:CGRectMake((cover.bounds.size.width - 56) / 2,
+                                                                            (cover.bounds.size.height - 56) / 2, 56, 56)];
         glyph.image = [UIImage systemImageNamed:symbol ?: @"music.note"];
         glyph.contentMode = UIViewContentModeScaleAspectFit;
         glyph.tintColor = ico;
@@ -961,22 +963,23 @@ static BOOL QMTapPlaylistTab(UIView *anchor, NSString *keyword) {
     }
     [card addSubview:cover];
 
-    UILabel *name = [[UILabel alloc] initWithFrame:CGRectMake(10, w + 6, w - 20, 18)];
+    CGFloat textY = coverSide + 12;                  // 标题行从封面下方开始
+    UILabel *name = [[UILabel alloc] initWithFrame:CGRectMake(10, textY, w - 20, 20)];
     name.text = title;
-    name.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    name.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
     name.textColor = [UIColor colorWithWhite:0.16 alpha:1];
     [card addSubview:name];
 
     if (count.length) {
-        UILabel *num = [[UILabel alloc] initWithFrame:CGRectMake(10, w + 24, w - 20, 14)];
+        UILabel *num = [[UILabel alloc] initWithFrame:CGRectMake(10, textY + 21, w - 20, 15)];
         num.text = count;
-        num.font = [UIFont systemFontOfSize:11];
+        num.font = [UIFont systemFontOfSize:12];
         num.textColor = [UIColor colorWithWhite:0.5 alpha:1];
         [card addSubview:num];
     }
 
     UIButton *play = [UIButton buttonWithType:UIButtonTypeSystem];
-    play.frame = CGRectMake(w - 38, w - 4, 26, 26);  // 收进卡片内(高148)，避免被裁成半圆
+    play.frame = CGRectMake(w - 36, textY + 2, 28, 28);  // 标题行右侧播放键
     [play setImage:[UIImage systemImageNamed:@"play.circle.fill"] forState:UIControlStateNormal];
     play.tintColor = [UIColor colorWithWhite:0.3 alpha:1];
     play.tag = tag;
@@ -998,73 +1001,73 @@ static BOOL QMTapPlaylistTab(UIView *anchor, NSString *keyword) {
 
     CGFloat W = self.bounds.size.width;
     if (W <= 0) W = [UIScreen mainScreen].bounds.size.width;
-    CGFloat pad = 20;
-    CGFloat y = 56;
+    CGFloat pad = 22;
+    CGFloat y = 40;
 
-    // 标题：简洁版不要英文 Mine 大标题，仅保留顶部小标题（更干净）
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(pad, y, 200, 30)];
-    title.text = @"";
-    title.font = [UIFont boldSystemFontOfSize:22];
+    // 标题：对齐简洁版，保留 Mine 大标题，字号更大更舒展
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(pad, y, 200, 40)];
+    title.text = @"Mine";
+    title.font = [UIFont boldSystemFontOfSize:30];
     title.textColor = [UIColor colorWithWhite:0.1 alpha:1];
     [_scroll addSubview:title];
 
     UIButton *setting = [UIButton buttonWithType:UIButtonTypeSystem];
-    setting.frame = CGRectMake(W - pad - 34, y + 4, 30, 30);
+    setting.frame = CGRectMake(W - pad - 34, y + 4, 32, 32);
     [setting setImage:[UIImage systemImageNamed:@"gearshape"] forState:UIControlStateNormal];
     setting.tintColor = [UIColor colorWithWhite:0.45 alpha:1];
     [setting addTarget:self action:@selector(settingTapped) forControlEvents:UIControlEventTouchUpInside];
     [_scroll addSubview:setting];
-    y += 56;
+    y += 58;
 
     // 用户信息卡
-    UIView *user = [[UIView alloc] initWithFrame:CGRectMake(pad, y, W - pad * 2, 78)];
+    UIView *user = [[UIView alloc] initWithFrame:CGRectMake(pad, y, W - pad * 2, 92)];
     user.backgroundColor = [UIColor whiteColor];
-    user.layer.cornerRadius = 18;
+    user.layer.cornerRadius = 20;
     [_scroll addSubview:user];
 
-    UIImageView *avatar = [[UIImageView alloc] initWithFrame:CGRectMake(14, 13, 52, 52)];
+    UIImageView *avatar = [[UIImageView alloc] initWithFrame:CGRectMake(16, 16, 60, 60)];
     avatar.contentMode = UIViewContentModeScaleAspectFill;
-    avatar.layer.cornerRadius = 26;
+    avatar.layer.cornerRadius = 30;
     avatar.clipsToBounds = YES;
     avatar.image = d.avatar ?: [UIImage systemImageNamed:@"person.circle.fill"];
     avatar.tintColor = [UIColor colorWithWhite:0.75 alpha:1];
     [user addSubview:avatar];
 
-    UILabel *nick = [[UILabel alloc] initWithFrame:CGRectMake(78, 20, W - pad * 2 - 92, 24)];
+    UILabel *nick = [[UILabel alloc] initWithFrame:CGRectMake(90, 24, W - pad * 2 - 106, 26)];
     nick.text = d.nickname.length ? d.nickname : @"我的音乐";
-    nick.font = [UIFont systemFontOfSize:18 weight:UIFontWeightSemibold];
+    nick.font = [UIFont systemFontOfSize:21 weight:UIFontWeightSemibold];
     nick.textColor = [UIColor colorWithWhite:0.12 alpha:1];
     [user addSubview:nick];
 
     if (d.vipText.length) {
-        UILabel *vip = [[UILabel alloc] initWithFrame:CGRectMake(78, 46, W - pad * 2 - 92, 18)];
+        UILabel *vip = [[UILabel alloc] initWithFrame:CGRectMake(90, 56, W - pad * 2 - 106, 18)];
         vip.text = d.vipText;
-        vip.font = [UIFont systemFontOfSize:11 weight:UIFontWeightBold];
+        vip.font = [UIFont systemFontOfSize:12 weight:UIFontWeightBold];
         vip.textColor = [UIColor colorWithRed:0.65 green:0.45 blue:0.12 alpha:1];
         [user addSubview:vip];
     }
-    y += 78 + 14;
+    y += 92 + 18;
 
     // 会员中心
-    UIView *member = [[UIView alloc] initWithFrame:CGRectMake(pad, y, W - pad * 2, 62)];
+    UIView *member = [[UIView alloc] initWithFrame:CGRectMake(pad, y, W - pad * 2, 72)];
     member.backgroundColor = [UIColor colorWithRed:1 green:0.965 blue:0.85 alpha:1];
-    member.layer.cornerRadius = 16;
+    member.layer.cornerRadius = 18;
     [_scroll addSubview:member];
 
-    UIImageView *star = [[UIImageView alloc] initWithFrame:CGRectMake(18, 19, 24, 24)];
+    UIImageView *star = [[UIImageView alloc] initWithFrame:CGRectMake(20, 24, 28, 28)];
     star.image = [UIImage systemImageNamed:@"sparkles"];
     star.tintColor = [UIColor colorWithRed:0.75 green:0.6 blue:0.2 alpha:1];
     [member addSubview:star];
 
-    UILabel *mt = [[UILabel alloc] initWithFrame:CGRectMake(54, 13, 200, 20)];
+    UILabel *mt = [[UILabel alloc] initWithFrame:CGRectMake(60, 16, 240, 24)];
     mt.text = @"会员中心";
-    mt.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    mt.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     mt.textColor = [UIColor colorWithRed:0.5 green:0.38 blue:0.13 alpha:1];
     [member addSubview:mt];
 
-    UILabel *ms = [[UILabel alloc] initWithFrame:CGRectMake(54, 34, 220, 16)];
+    UILabel *ms = [[UILabel alloc] initWithFrame:CGRectMake(60, 41, 260, 18)];
     ms.text = @"会员畅享千万好歌";
-    ms.font = [UIFont systemFontOfSize:11];
+    ms.font = [UIFont systemFontOfSize:12];
     ms.textColor = [UIColor colorWithRed:0.62 green:0.52 blue:0.28 alpha:1];
     [member addSubview:ms];
 
@@ -1073,10 +1076,10 @@ static BOOL QMTapPlaylistTab(UIView *anchor, NSString *keyword) {
     memberHit.tag = 4;
     [memberHit addTarget:self action:@selector(cardTapped:) forControlEvents:UIControlEventTouchUpInside];
     [member addSubview:memberHit];
-    y += 62 + 18;
+    y += 72 + 24;
 
     // 三卡片
-    CGFloat gap = 12;
+    CGFloat gap = 14;
     CGFloat cw = (W - pad * 2 - gap * 2) / 3;
     // "喜欢"入口官方只有 40x40 图标、没有封面，抓到的都是灰渐变块；
     // 强制用语义图标（红渐变+心形），绝不用抓来的图，否则又是灰方块。
@@ -1086,50 +1089,50 @@ static BOOL QMTapPlaylistTab(UIView *anchor, NSString *keyword) {
     [self tileAtX:pad y:y width:cw title:@"喜欢" count:@"1" image:cov1 tag:1 symbol:@"heart.fill"];
     [self tileAtX:pad + cw + gap y:y width:cw title:@"最近" count:@"100" image:cov2 tag:2 symbol:@"clock.fill"];
     [self tileAtX:pad + (cw + gap) * 2 y:y width:cw title:@"已购" count:@"40" image:cov3 tag:3 symbol:@"bag.fill"];
-    y += 148 + 22;
+    y += (cw - 12 + 48) + 26;  // 卡片高度(coverSide+48) + 间距
 
     // 歌单入口：做成真按钮，分别切到官方自建歌单 / 收藏歌单
     UIButton *mineList = [UIButton buttonWithType:UIButtonTypeCustom];
-    mineList.frame = CGRectMake(pad, y, 110, 28);
+    mineList.frame = CGRectMake(pad, y, 130, 34);
     mineList.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
     [mineList setTitle:@"自建歌单" forState:UIControlStateNormal];
     [mineList setTitleColor:[UIColor colorWithWhite:0.16 alpha:1] forState:UIControlStateNormal];
-    mineList.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    mineList.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     mineList.tag = 6;
     [mineList addTarget:self action:@selector(cardTapped:) forControlEvents:UIControlEventTouchUpInside];
     [_scroll addSubview:mineList];
 
     UIButton *favList = [UIButton buttonWithType:UIButtonTypeCustom];
-    favList.frame = CGRectMake(pad + 118, y, 110, 28);
+    favList.frame = CGRectMake(pad + 140, y, 130, 34);
     favList.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
     [favList setTitle:@"收藏歌单" forState:UIControlStateNormal];
     [favList setTitleColor:[UIColor colorWithWhite:0.16 alpha:1] forState:UIControlStateNormal];
-    favList.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    favList.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     favList.tag = 7;
     [favList addTarget:self action:@selector(cardTapped:) forControlEvents:UIControlEventTouchUpInside];
     [_scroll addSubview:favList];
-    y += 40;
+    y += 34 + 16;
 
     // 新建歌单
-    UIView *newRow = [[UIView alloc] initWithFrame:CGRectMake(pad, y, W - pad * 2, 58)];
+    UIView *newRow = [[UIView alloc] initWithFrame:CGRectMake(pad, y, W - pad * 2, 66)];
     newRow.backgroundColor = [UIColor whiteColor];
-    newRow.layer.cornerRadius = 14;
+    newRow.layer.cornerRadius = 16;
     [_scroll addSubview:newRow];
 
-    UIView *plus = [[UIView alloc] initWithFrame:CGRectMake(14, 11, 36, 36)];
+    UIView *plus = [[UIView alloc] initWithFrame:CGRectMake(14, 13, 40, 40)];
     plus.backgroundColor = [UIColor colorWithWhite:0.9 alpha:1];
-    plus.layer.cornerRadius = 8;
+    plus.layer.cornerRadius = 10;
     [newRow addSubview:plus];
     UILabel *plusLabel = [[UILabel alloc] initWithFrame:plus.bounds];
     plusLabel.text = @"+";
-    plusLabel.font = [UIFont systemFontOfSize:24];
+    plusLabel.font = [UIFont systemFontOfSize:27];
     plusLabel.textAlignment = NSTextAlignmentCenter;
     plusLabel.textColor = [UIColor colorWithWhite:0.4 alpha:1];
     [plus addSubview:plusLabel];
 
-    UILabel *nl = [[UILabel alloc] initWithFrame:CGRectMake(62, 17, 200, 24)];
+    UILabel *nl = [[UILabel alloc] initWithFrame:CGRectMake(66, 20, 240, 26)];
     nl.text = @"新建歌单";
-    nl.font = [UIFont systemFontOfSize:14];
+    nl.font = [UIFont systemFontOfSize:16];
     nl.textColor = [UIColor colorWithWhite:0.25 alpha:1];
     [newRow addSubview:nl];
 
@@ -1138,7 +1141,7 @@ static BOOL QMTapPlaylistTab(UIView *anchor, NSString *keyword) {
     newHit.tag = 5;
     [newHit addTarget:self action:@selector(cardTapped:) forControlEvents:UIControlEventTouchUpInside];
     [newRow addSubview:newHit];
-    y += 58 + 40;
+    y += 66 + 40;
 
     _scroll.contentSize = CGSizeMake(W, y);
 }
